@@ -12,6 +12,15 @@ test("mod.json, keys.json, and package.json follow Herdr Review and Pi package c
   assert.equal(modJson.focusable, true);
   assert.equal(modJson.title, "Review");
   assert.equal(modJson.overlay?.kind, "popup");
+  assert.deepEqual(modJson.palette, [
+    {
+      title: "Toggle Review pane",
+      command: "mod.open",
+      args: { name: "review" },
+      group: "Review",
+      words: "git diff changes panel open close",
+    },
+  ]);
 
   const keysJson = JSON.parse(await fs.readFile(path.join(repoDir, "keys.json"), "utf8"));
   assert.equal(keysJson.global?.["alt-shift-g"], "mod.open:review");
