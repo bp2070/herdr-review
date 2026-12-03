@@ -703,6 +703,111 @@ function normalizeHeadSha(raw) {
   return sha || null;
 }
 
+function normalizeReviewedFiles(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, val] of Object.entries(raw)) {
+    const filePath = normalizeRepoPath(key);
+    if (!filePath || !val || typeof val !== "object") continue;
+    const statSig = String(val.statSig ?? "").trim();
+    const diffHash = String(val.diffHash ?? "").trim();
+    if (!statSig && !diffHash) continue;
+    const parsedTime = val.reviewedAt ? Date.parse(String(val.reviewedAt)) : NaN;
+    const reviewedAt = Number.isFinite(parsedTime) ? new Date(parsedTime).toISOString() : new Date(0).toISOString();
+    out[filePath] = {
+      ...(statSig ? { statSig } : {}),
+      ...(diffHash ? { diffHash } : {}),
+      reviewedAt,
+    };
+  }
+  return out;
+}
+
+export function computeFileStatSignature(file) {
+  if (!file || typeof file !== "object") return "";
+  return [
+    String(file.xy ?? ""),
+    `${Number(file.stagedAdd) || 0}:${Number(file.stagedDel) || 0}`,
+    `${Number(file.unstagedAdd) || 0}:${Number(file.unstagedDel) || 0}`,
+    file.binary ? "1" : "0",
+  ].join("|");
+}
+
+export function computeDiffContentHash(rowsOrLines) {
+  if (!Array.isArray(rowsOrLines) || rowsOrLines.length === 0) return "";
+  const changeOnly = rowsOrLines.filter((item) => {
+    if (typeof item === "string") return item.startsWith("+") || item.startsWith("-");
+    return item?.kind === "+" || item?.kind === "-";
+  });
+  const source = changeOnly.length > 0 ? changeOnly : rowsOrLines;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < source.length; i++) {
+    const item = source[i];
+    const str = typeof item === "string" ? item : `${item?.kind ?? ""}|${item?.lineNumber ?? ""}|${item?.text ?? ""}`;
+    for (let j = 0; j < str.length; j++) {
+      hash ^= str.charCodeAt(j);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    hash ^= 10;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function isFileReviewed(doc, file, diffRows = null) {
+  if (!doc || !file?.path) return false;
+  const entry = doc.reviewedFiles?.[file.path];
+  if (!entry) return false;
+  const statSig = computeFileStatSignature(file);
+  if (entry.statSig && statSig && entry.statSig !== statSig) return false;
+  if (Array.isArray(diffRows) && diffRows.length > 0 && entry.diffHash) {
+    const currentHash = computeDiffContentHash(diffRows);
+    if (currentHash && entry.diffHash !== currentHash) return false;
+  }
+  return true;
+}
+
+export function setFileReviewedInDocument(
+  docText,
+  filePath,
+  reviewed,
+  { statSig = "", diffHash = "", nowIso = new Date().toISOString() } = {},
+) {
+  const cleanPath = normalizeRepoPath(filePath);
+  if (!cleanPath) throw new Error("filePath is required.");
+  const doc = parseReviewDocument(docText);
+  const reviewedFiles = { ...(doc.reviewedFiles || {}) };
+  if (reviewed) {
+    reviewedFiles[cleanPath] = {
+      ...(statSig ? { statSig } : {}),
+      ...(diffHash ? { diffHash } : {}),
+      reviewedAt: nowIso,
+    };
+  } else {
+    delete reviewedFiles[cleanPath];
+  }
+  const nextDoc = { ...doc, reviewedFiles };
+  return {
+    reviewed: Boolean(reviewed),
+    doc: nextDoc,
+    text: serializeReviewDocument(nextDoc),
+  };
+}
+
+export function countReviewedFiles(doc, gitFiles = [], diffRowsByPath = null) {
+  let reviewed = 0;
+  for (const file of gitFiles) {
+    const rows =
+      diffRowsByPath instanceof Map
+        ? diffRowsByPath.get(file.path) ?? null
+        : diffRowsByPath && typeof diffRowsByPath === "object"
+          ? diffRowsByPath[file.path] ?? null
+          : null;
+    if (isFileReviewed(doc, file, rows)) reviewed += 1;
+  }
+  return { reviewed, total: gitFiles.length };
+}
+
 export function emptyReviewDocument() {
   return {
     version: 2,
@@ -711,6 +816,7 @@ export function emptyReviewDocument() {
     suggestedCommit: null,
     topics: [],
     threads: [],
+    reviewedFiles: {},
   };
 }
 
@@ -748,6 +854,7 @@ export function parseReviewDocument(jsonText) {
       suggestedCommit: normalizeSuggestedCommit(parsed?.suggestedCommit),
       topics,
       threads,
+      reviewedFiles: normalizeReviewedFiles(parsed?.reviewedFiles),
     };
   } catch {
     return emptyReviewDocument();
@@ -831,6 +938,7 @@ export function upsertTopicsInDocument(
     suggestedCommit: nextCommit,
     topics: baseList,
     threads: doc.threads,
+    reviewedFiles: doc.reviewedFiles || {},
   };
   return {
     upserted,
@@ -1015,6 +1123,13 @@ export function pruneCleanStateInDocument(
     removedTopics > 0 ||
     (doc.topics.length > 0 && topics.length === 0);
 
+  const reviewedFiles = {};
+  if (!headChanged && keep.size > 0) {
+    for (const [fp, entry] of Object.entries(doc.reviewedFiles || {})) {
+      if (keep.has(fp)) reviewedFiles[fp] = entry;
+    }
+  }
+
   const nextDoc = {
     version: 2,
     headSha: keep.size === 0 ? null : (incomingHeadSha ?? doc.headSha),
@@ -1022,6 +1137,7 @@ export function pruneCleanStateInDocument(
     suggestedCommit: clearSummary ? null : doc.suggestedCommit,
     topics,
     threads,
+    reviewedFiles,
   };
   return {
     headChanged,
@@ -1066,7 +1182,12 @@ function threadMatchesQuery(thread, q) {
  * Builds logical Topic review cards over live `gitFiles`, guaranteeing 100% visibility of all
  * uncommitted changes by placing any unclaimed files into an `Unattributed / Manual Changes` bucket.
  */
-export function buildTopicGroups(gitFiles = [], topics = [], threads = [], { filter = "ALL", query = "" } = {}) {
+export function buildTopicGroups(
+  gitFiles = [],
+  topics = [],
+  threads = [],
+  { filter = "ALL", query = "", reviewDoc = null, diffRowsByPath = null } = {},
+) {
   const fileMap = new Map(gitFiles.map((f) => [f.path, f]));
   const claimedPaths = new Set();
   const rawGroups = [];
@@ -1131,6 +1252,16 @@ export function buildTopicGroups(gitFiles = [], topics = [], threads = [], { fil
     if (normFilter === "STAGED" && !group.hasStaged) return false;
     if (normFilter === "UNSTAGED" && !group.hasUnstaged) return false;
     if (normFilter === "OPEN" && group.activeThreadCount === 0) return false;
+    if (normFilter === "UNREVIEWED") {
+      const hasUnreviewed = group.items.some((item) => {
+        const rows =
+          diffRowsByPath instanceof Map
+            ? diffRowsByPath.get(item.filePath) ?? null
+            : diffRowsByPath?.[item.filePath] ?? null;
+        return !isFileReviewed(reviewDoc, item.gitFile, rows);
+      });
+      if (!hasUnreviewed) return false;
+    }
 
     if (!q) return true;
     if (group.title.toLowerCase().includes(q)) return true;
@@ -1186,7 +1317,12 @@ function createTopicGroupRecord(topic, items, topicThreads, isUnattributed) {
   };
 }
 
-export function filterFilesForReview(gitFiles = [], topics = [], threads = [], { filter = "ALL", query = "" } = {}) {
+export function filterFilesForReview(
+  gitFiles = [],
+  topics = [],
+  threads = [],
+  { filter = "ALL", query = "", reviewDoc = null, diffRowsByPath = null } = {},
+) {
   const normFilter = String(filter || "ALL").toUpperCase();
   const q = String(query ?? "").trim().toLowerCase();
 
@@ -1196,6 +1332,13 @@ export function filterFilesForReview(gitFiles = [], topics = [], threads = [], {
     if (normFilter === "STAGED" && !file.hasStaged) return false;
     if (normFilter === "UNSTAGED" && !file.hasUnstaged) return false;
     if (normFilter === "OPEN" && activeThreads.length === 0) return false;
+    if (normFilter === "UNREVIEWED") {
+      const rows =
+        diffRowsByPath instanceof Map
+          ? diffRowsByPath.get(file.path) ?? null
+          : diffRowsByPath?.[file.path] ?? null;
+      if (isFileReviewed(reviewDoc, file, rows)) return false;
+    }
 
     if (!q) return true;
     if (file.path.toLowerCase().includes(q)) return true;
@@ -1391,4 +1534,259 @@ export function formatRelativeTime(isoTimestamp, nowMs = Date.now()) {
   const diffDay = Math.floor(diffHr / 24);
   if (diffDay < 30) return `${diffDay}d ago`;
   return new Date(ts).toISOString().slice(0, 10);
+}
+
+// ============================================================================
+// DETAIL REVIEW MODE: LAYOUT, FILE OUTLINE, & HUNK/LINE NAVIGATION
+// ============================================================================
+
+export function resolveDetailMode({ manualOverride = null, isZoomed = false } = {}) {
+  if (manualOverride === "DETAIL") return true;
+  if (manualOverride === "COMPACT") return false;
+  return Boolean(isZoomed);
+}
+
+export function buildDetailFileList({
+  topicGroups = [],
+  visibleFiles = [],
+  topics = [],
+  threads = [],
+  viewMode = "TOPIC",
+  filter = "ALL",
+  reviewDoc = null,
+  diffRowsByPath = null,
+} = {}) {
+  const normFilter = String(filter || "ALL").toUpperCase();
+  const entries = [];
+
+  if (viewMode === "TOPIC") {
+    for (let ti = 0; ti < topicGroups.length; ti++) {
+      const group = topicGroups[ti];
+      for (const item of group.items) {
+        if (normFilter === "UNREVIEWED") {
+          const rows =
+            diffRowsByPath instanceof Map
+              ? diffRowsByPath.get(item.filePath) ?? null
+              : diffRowsByPath?.[item.filePath] ?? null;
+          if (isFileReviewed(reviewDoc, item.gitFile, rows)) continue;
+        }
+        entries.push({
+          key: `${group.id}::${item.filePath}`,
+          topicId: group.id,
+          topicTitle: group.title,
+          topicRationale: group.rationale || "",
+          topicIndex: ti,
+          isUnattributed: Boolean(group.isUnattributed),
+          filePath: item.filePath,
+          summary: item.summary || "",
+          lineRange: item.lineRange || "",
+          diffHunk: item.diffHunk || "",
+          gitFile: item.gitFile,
+          threads: item.threads || [],
+        });
+      }
+    }
+    return entries;
+  }
+
+  for (const file of visibleFiles) {
+    const matchingTopic = topics.find((tp) => tp.files.some((tf) => tf.filePath === file.path)) ?? null;
+    const topicFile = matchingTopic?.files.find((tf) => tf.filePath === file.path) ?? null;
+    const fileThreads = threads.filter((t) => t.filePath === file.path);
+    entries.push({
+      key: `file::${file.path}`,
+      topicId: matchingTopic?.id || "",
+      topicTitle: matchingTopic?.title || "",
+      topicRationale: matchingTopic?.rationale || "",
+      topicIndex: matchingTopic ? topics.indexOf(matchingTopic) : -1,
+      isUnattributed: !matchingTopic,
+      filePath: file.path,
+      summary: topicFile?.summary || "",
+      lineRange: topicFile?.lineRange || "",
+      diffHunk: topicFile?.diffHunk || "",
+      gitFile: file,
+      threads: fileThreads,
+    });
+  }
+  return entries;
+}
+
+export function annotateFullFileHunks(rows = [], mergeGap = 3) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+
+  // Split into sections (e.g. Staged / Unstaged) and annotate each section independently
+  const sections = [];
+  let current = { header: null, body: [] };
+  for (const row of rows) {
+    if (row?.kind === "section") {
+      if (current.header || current.body.length > 0) sections.push(current);
+      current = { header: row, body: [] };
+    } else {
+      current.body.push(row);
+    }
+  }
+  if (current.header || current.body.length > 0) sections.push(current);
+
+  const out = [];
+  for (const sec of sections) {
+    if (sec.header) out.push(sec.header);
+
+    // Strip the single full-file @@ header if present so individual hunks get their own headers
+    const body = sec.body.filter((r) => r?.kind !== "@");
+    if (body.length === 0) continue;
+
+    // Identify contiguous +/- change blocks (merging blocks within mergeGap context lines)
+    const blocks = [];
+    let inChange = false;
+    let curStart = -1;
+    let lastChangeIdx = -1;
+
+    for (let i = 0; i < body.length; i++) {
+      const k = body[i]?.kind;
+      const isChange = k === "+" || k === "-";
+      if (isChange) {
+        if (!inChange) {
+          if (blocks.length > 0 && i - blocks[blocks.length - 1].end <= mergeGap) {
+            curStart = blocks.pop().start;
+          } else {
+            curStart = i;
+          }
+          inChange = true;
+        }
+        lastChangeIdx = i;
+      } else if (inChange) {
+        blocks.push({ start: curStart, end: lastChangeIdx + 1 });
+        inChange = false;
+      }
+    }
+    if (inChange) {
+      blocks.push({ start: curStart, end: lastChangeIdx + 1 });
+    }
+
+    if (blocks.length === 0) {
+      out.push(...body);
+      continue;
+    }
+
+    const blockByStart = new Map(blocks.map((b) => [b.start, b]));
+    for (let i = 0; i < body.length; i++) {
+      const block = blockByStart.get(i);
+      if (block) {
+        let adds = 0;
+        let dels = 0;
+        let firstLine = null;
+        let lastLine = null;
+        for (let j = block.start; j < block.end; j++) {
+          const r = body[j];
+          if (r?.kind === "+") adds += 1;
+          else if (r?.kind === "-") dels += 1;
+          if (r?.lineNumber && r.lineNumber > 0) {
+            if (firstLine === null) firstLine = r.lineNumber;
+            lastLine = r.lineNumber;
+          }
+        }
+        const rangeLabel =
+          firstLine !== null
+            ? lastLine && lastLine > firstLine
+              ? `L${firstLine}–L${lastLine}`
+              : `L${firstLine}`
+            : "";
+        const stats = `+${adds} / -${dels}`;
+        const text = rangeLabel ? `@@ ${rangeLabel} (${stats}) @@` : `@@ (${stats}) @@`;
+        out.push({
+          kind: "@",
+          lineNumber: firstLine,
+          text,
+          hunkLength: block.end - block.start,
+        });
+      }
+      out.push(body[i]);
+    }
+  }
+
+  return out;
+}
+
+export function findHunkSpans(rows = [], mergeGap = 3) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const headerIndices = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i]?.kind === "@") headerIndices.push(i);
+  }
+  if (headerIndices.length > 0 && rows[headerIndices[0]]?.hunkLength > 0) {
+    return headerIndices.map((start) => ({
+      start,
+      end: Math.min(rows.length, start + 1 + rows[start].hunkLength),
+    }));
+  }
+  if (headerIndices.length >= 2) {
+    return headerIndices.map((start, idx) => ({
+      start,
+      end: idx + 1 < headerIndices.length ? headerIndices[idx + 1] : rows.length,
+    }));
+  }
+
+  // Fallback: group contiguous +/- change blocks
+  const spans = [];
+  let inChange = false;
+  let curStart = -1;
+  let lastChangeIdx = -1;
+
+  for (let i = 0; i < rows.length; i++) {
+    const kind = rows[i]?.kind;
+    const isChange = kind === "+" || kind === "-";
+    if (isChange) {
+      if (!inChange) {
+        if (spans.length > 0 && i - spans[spans.length - 1].end <= mergeGap) {
+          curStart = spans.pop().start;
+        } else {
+          curStart = i;
+        }
+        inChange = true;
+      }
+      lastChangeIdx = i;
+    } else if (inChange) {
+      spans.push({ start: curStart, end: lastChangeIdx + 1 });
+      inChange = false;
+    }
+  }
+  if (inChange) {
+    spans.push({ start: curStart, end: lastChangeIdx + 1 });
+  }
+
+  if (spans.length > 0) return spans;
+  if (headerIndices.length === 1) return [{ start: headerIndices[0], end: rows.length }];
+  return [{ start: 0, end: rows.length }];
+}
+
+export function findHunkIndices(rows = []) {
+  return findHunkSpans(rows).map((s) => s.start);
+}
+
+export function stepHunkIndex(hunkIndices = [], currentRowIdx = -1, delta = 1) {
+  if (!Array.isArray(hunkIndices) || hunkIndices.length === 0) return -1;
+  if (delta >= 0) {
+    const next = hunkIndices.find((idx) => idx > currentRowIdx);
+    return next !== undefined ? next : hunkIndices[0];
+  }
+  for (let i = hunkIndices.length - 1; i >= 0; i--) {
+    if (hunkIndices[i] < currentRowIdx) return hunkIndices[i];
+  }
+  return hunkIndices[hunkIndices.length - 1];
+}
+
+export function resolveTargetLineForRow(rows = [], rowIdx = 0) {
+  if (!Array.isArray(rows) || rows.length === 0) return 1;
+  const clamped = Math.max(0, Math.min(rowIdx, rows.length - 1));
+  const row = rows[clamped];
+  if (row?.lineNumber && row.lineNumber > 0) return row.lineNumber;
+  // Scan forward from hunk/section header for the first real line number
+  for (let i = clamped + 1; i < rows.length; i++) {
+    if (rows[i]?.lineNumber && rows[i].lineNumber > 0) return rows[i].lineNumber;
+    if (rows[i]?.kind === "@") break;
+  }
+  // Parse @@ -a,b +c,d @@ fallback
+  const m = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(String(row?.text ?? ""));
+  if (m) return Math.max(1, Number(m[1]) || 1);
+  return 1;
 }

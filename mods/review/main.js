@@ -8,6 +8,8 @@ import {
   Textarea,
   Scrollbar,
   ScrollHandle,
+  VirtualListScrollHandle,
+  v_virtual_list,
 } from "gpui-base";
 import { randomUUID } from "crypto";
 import {
@@ -39,20 +41,28 @@ import {
   SHARED_BUMP_KEY,
   UNATTRIBUTED_TOPIC_ID,
   addCommentToDocument,
+  annotateFullFileHunks,
+  buildDetailFileList,
   buildFullFileDiffLines,
   buildGitCommitCommands,
   buildTopicGroups,
   buildUntrackedDiffLines,
+  computeDiffContentHash,
+  computeFileStatSignature,
   computeFooterCounts,
   countLines,
+  countReviewedFiles,
   deleteThreadFromDocument,
   deriveCommitSuggestion,
   deriveOverviewInfo,
   emptyReviewDocument,
   extractDiffHunkInfo,
   filterFilesForReview,
+  findHunkIndices,
+  findHunkSpans,
   formatRelativeTime,
   formatReviewDispatchPrompt,
+  isFileReviewed,
   joinPosixPath,
   locationKey,
   mergeStatusAndStats,
@@ -65,14 +75,18 @@ import {
   promoteDraftThreadsToOpen,
   pruneCleanStateInDocument,
   removeTopicFromDocument,
+  resolveDetailMode,
   resolvePalette,
+  resolveTargetLineForRow,
   resolveWorkspaceLocation,
   serializeReviewDocument,
+  setFileReviewedInDocument,
   setThreadStatusInDocument,
   sliceUnifiedHunks,
   stageAllCommandArgs,
   stageCommandArgs,
   stagePathsCommandArgs,
+  stepHunkIndex,
   upsertTopicsInDocument,
   withAlpha,
 } from "./model.js";
@@ -141,7 +155,9 @@ export default class GitReviewView extends View {
         ? "add-topic"
         : p.role === "commit"
           ? "commit"
-          : "runner"
+          : p.role === "nvim-bar"
+            ? "nvim-bar"
+            : "runner"
       : "pane";
 
     if (this.role === "runner") {
@@ -173,7 +189,125 @@ export default class GitReviewView extends View {
       return;
     }
 
+    if (this.role === "nvim-bar") {
+      this.initNvimBar(p);
+      return;
+    }
+
     this.initPane(p, cx);
+  }
+
+  // ===========================================================================
+  // FLOATING NEOVIM TOP BAR (`role === "nvim-bar"`)
+  // ===========================================================================
+  initNvimBar(p) {
+    this.nvimTerminal = p.terminal || null;
+    this.nvimFilePath = p.filePath || "";
+    this.nvimLine = Number(p.line) > 0 ? Number(p.line) : 1;
+    this.nvimTopicTitle = p.topicTitle || "";
+    this.nvimFileSummary = p.fileSummary || "";
+    this.nvimPreviousPane = p.previousPane || null;
+  }
+
+  renderNvimBar() {
+    const p = resolvePalette(theme());
+    const mono = monoFontFamily();
+    const stop = (_e, cx) => cx.stop_propagation();
+
+    return h_flex()
+      .id("nvim-float-bar")
+      .size_full()
+      .px(10)
+      .gap(8)
+      .items_center()
+      .justify_between()
+      .bg(p.crust)
+      .border_b(1)
+      .border_color(p.border)
+      .font_family(mono)
+      .text_size(11)
+      .child(
+        h_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(8)
+          .items_center()
+          .child(
+            h_flex()
+              .px(5)
+              .py(1)
+              .gap(4)
+              .flex_none()
+              .items_center()
+              .rounded(4)
+              .bg(withAlpha(p.teal, "24"))
+              .border_1()
+              .border_color(withAlpha(p.teal, "55"))
+              .text_size(9.5)
+              .font_semibold()
+              .text_color(p.teal)
+              .child(icon("code", 10))
+              .child("nvim"),
+          )
+          .child(
+            div()
+              .flex_none()
+              .font_semibold()
+              .text_color(p.text)
+              .child(`${this.nvimFilePath}:${this.nvimLine}`),
+          )
+          .when(Boolean(this.nvimTopicTitle || this.nvimFileSummary), (el) =>
+            el.child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .truncate()
+                .text_size(10)
+                .text_color(p.subtext)
+                .child(
+                  this.nvimFileSummary
+                    ? `${this.nvimTopicTitle ? `[${this.nvimTopicTitle}] ` : ""}${this.nvimFileSummary}`
+                    : this.nvimTopicTitle,
+                ),
+            ),
+          ),
+      )
+      .child(
+        h_flex()
+          .flex_none()
+          .gap(8)
+          .items_center()
+          .child(div().text_size(9.5).text_color(p.dim).child(":q to close"))
+          .child(
+            h_flex()
+              .id("nvim-float-close")
+              .h(20)
+              .px(7)
+              .gap(4)
+              .items_center()
+              .rounded(4)
+              .bg(p.surface0)
+              .border_1()
+              .border_color(p.border)
+              .text_size(10)
+              .text_color(p.subtext)
+              .cursor_pointer()
+              .hover((s) => s.bg(withAlpha(p.red, "24")).text_color(p.red))
+              .on_mouse_down("left", stop)
+              .on_click((_e, cx) => {
+                const term = this.nvimTerminal;
+                const overlay = this.overlayId;
+                const prevPane = this.nvimPreviousPane;
+                cx.spawn(async () => {
+                  if (term) await hc(["kill", term]).catch(() => {});
+                  if (overlay) closeOverlay(overlay);
+                  if (prevPane) run("pane.focus", { pane: prevPane });
+                });
+              })
+              .child(icon("x", 10))
+              .child("Close"),
+          ),
+      );
   }
 
   // ===========================================================================
@@ -1007,6 +1141,8 @@ export default class GitReviewView extends View {
   initPane(_p, cx) {
     this.handle = cx.focus_handle();
     this.listScroll = ScrollHandle.new();
+    this.outlineScroll = ScrollHandle.new();
+    this.detailDiffScroll = VirtualListScrollHandle.new();
     this.lastCwdBySpace = new Map();
 
     this.contextKey = "";
@@ -1023,14 +1159,25 @@ export default class GitReviewView extends View {
     this.reviewDoc = emptyReviewDocument();
 
     this.viewMode = "TOPIC"; // "TOPIC" | "FILE"
-    this.filter = "ALL"; // "ALL" | "STAGED" | "UNSTAGED" | "OPEN"
+    this.filter = "ALL"; // "ALL" | "UNREVIEWED" | "STAGED" | "UNSTAGED" | "OPEN"
     this.query = "";
     this.searchFocused = false;
+
+    // Detail Mode & navigation state
+    this.detailOverride = null; // null | "DETAIL" | "COMPACT"
+    this.lastZoomed = null;
+    this.lastPaneFocused = false;
+    this.focusRetryPending = false;
+    this.detailFocusPane = "FILES"; // "FILES" | "DIFF"
+    this.detailSelectedKey = null;
+    this.detailFocusedRowIdx = 0;
+    this.openingNvim = false;
 
     this.expandedTopics = new Set();
     this.expandedItemDiffs = new Set(); // key: `${topicId}::${filePath}` or `file::${filePath}`
     this.forceFullDiffKeys = new Set(); // keys toggled from topic hunk -> full git diff
-    this.fullDiffCache = new Map(); // filePath -> { loading, rows, error }
+    this.fullDiffCache = new Map(); // filePath -> { loading, rows, error } (Compact -U3)
+    this.detailDiffCache = new Map(); // filePath -> { loading, rows, error } (Detail -U99999 + annotated hunks)
     this.autoExpandedRepo = "";
 
     // Inline comment / reply composer state
@@ -1092,6 +1239,8 @@ export default class GitReviewView extends View {
     this.commentInput.on("submit", (_e, cx) => this.saveInlineComment(cx));
 
     if (checking()) return;
+
+    this.schedulePaneFocus(cx);
 
     cx.spawn(async (cx) => {
       for (;;) {
@@ -1346,16 +1495,28 @@ export default class GitReviewView extends View {
           }
         }
 
-        const neededPaths = new Set();
+        const neededCompactPaths = new Set();
         for (const key of this.expandedItemDiffs) {
           const idx = key.indexOf("::");
           if (idx >= 0) {
             const fp = key.slice(idx + 2);
-            if (files.some((f) => f.path === fp)) neededPaths.add(fp);
+            if (files.some((f) => f.path === fp)) neededCompactPaths.add(fp);
+          }
+        }
+        let neededDetailPath = null;
+        if (this.detailSelectedKey) {
+          const idx = this.detailSelectedKey.indexOf("::");
+          if (idx >= 0) {
+            const fp = this.detailSelectedKey.slice(idx + 2);
+            if (files.some((f) => f.path === fp)) neededDetailPath = fp;
           }
         }
         this.fullDiffCache.clear();
-        await Promise.all([...neededPaths].map((fp) => this.loadFullDiff(fp, ctxKey)));
+        this.detailDiffCache.clear();
+        await Promise.all([
+          ...[...neededCompactPaths].map((fp) => this.loadFullDiff(fp, ctxKey, { fullFile: false })),
+          ...(neededDetailPath ? [this.loadFullDiff(neededDetailPath, ctxKey, { fullFile: true })] : []),
+        ]);
 
         this.startWatches(root, gitDir, loc.on, cx);
       } catch (err) {
@@ -1373,31 +1534,53 @@ export default class GitReviewView extends View {
     });
   }
 
-  async loadFullDiff(filePath, expectedCtx = this.contextKey) {
+  async loadFullDiff(filePath, expectedCtx = this.contextKey, { fullFile = false } = {}) {
     const file = this.files.find((f) => f.path === filePath);
     if (!file || !this.root) return;
     const root = this.root;
     const on = this.on;
-    this.fullDiffCache.set(filePath, { loading: true, rows: [], error: "" });
+    const cache = fullFile ? this.detailDiffCache : this.fullDiffCache;
+    const contextFlag = fullFile ? "-U99999" : "-U3";
+    const maxLines = fullFile ? 12000 : 400;
+    cache.set(filePath, { loading: true, rows: [], error: "" });
 
     try {
       let lines;
       if (file.fresh) {
         const text = await readTextFile(joinPosixPath(root, filePath), { on }).catch(() => null);
-        lines = buildUntrackedDiffLines(text, 400);
+        lines = buildUntrackedDiffLines(text, maxLines);
       } else {
         const [stagedRes, unstagedRes] = await Promise.all([
           file.hasStaged
             ? exec(
                 "git",
-                [...GIT_READ_ARGS, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--", filePath],
+                [
+                  ...GIT_READ_ARGS,
+                  "diff",
+                  "--cached",
+                  contextFlag,
+                  "--no-ext-diff",
+                  "--no-textconv",
+                  "--no-color",
+                  "--",
+                  filePath,
+                ],
                 { cwd: root, on },
               )
             : Promise.resolve({ code: 0, stdout: "" }),
           file.hasUnstaged
             ? exec(
                 "git",
-                [...GIT_READ_ARGS, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--", filePath],
+                [
+                  ...GIT_READ_ARGS,
+                  "diff",
+                  contextFlag,
+                  "--no-ext-diff",
+                  "--no-textconv",
+                  "--no-color",
+                  "--",
+                  filePath,
+                ],
                 { cwd: root, on },
               )
             : Promise.resolve({ code: 0, stdout: "" }),
@@ -1416,26 +1599,291 @@ export default class GitReviewView extends View {
           stagedOut: stagedRes.code === 0 ? stagedRes.stdout : "",
           unstagedOut: unstagedRes.code === 0 ? unstagedRes.stdout : "",
           untrackedText,
-          maxLines: 400,
+          maxLines,
         });
       }
 
       if (this.contextKey === expectedCtx) {
-        this.fullDiffCache.set(filePath, {
+        const parsed = parseDiffLines(lines);
+        cache.set(filePath, {
           loading: false,
-          rows: parseDiffLines(lines),
+          rows: fullFile ? annotateFullFileHunks(parsed) : parsed,
           error: "",
         });
       }
     } catch (err) {
       if (this.contextKey === expectedCtx) {
-        this.fullDiffCache.set(filePath, {
+        cache.set(filePath, {
           loading: false,
           rows: [],
           error: String(err?.message ?? err),
         });
       }
     }
+  }
+
+  getMyPane(loc) {
+    const allPanes = panes() ?? [];
+    if (loc?.tabId) {
+      const inTab = allPanes.find((p) => p.tab === loc.tabId && p.mod === MOD_NAME);
+      if (inTab) return inTab;
+    }
+    return allPanes.find((p) => p.mod === MOD_NAME && p.focused) ?? null;
+  }
+
+  resolvePaneDetailMode(loc) {
+    const myPane = this.getMyPane(loc);
+    const isZoomed = Boolean(myPane?.zoomed);
+    const zoomChanged = this.lastZoomed !== null && this.lastZoomed !== isZoomed;
+    if (zoomChanged) {
+      this.detailOverride = null;
+    }
+    this.lastZoomed = isZoomed;
+    return {
+      isZoomed,
+      zoomChanged,
+      isDetail: resolveDetailMode({ manualOverride: this.detailOverride, isZoomed }),
+      myPane,
+    };
+  }
+
+  schedulePaneFocus(cx) {
+    if (checking() || this.focusRetryPending) return;
+    this.focusRetryPending = true;
+    const tryFocus = () => {
+      if (this.searchFocused || this.composerFocused) return;
+      const myPane = this.getMyPane(this.currentLocation());
+      if (myPane && !myPane.focused) return;
+      if (!this.handle.is_focused()) {
+        this.handle.focus();
+      }
+    };
+    tryFocus();
+    cx.timer.after(40, () => {
+      tryFocus();
+      cx.timer.after(160, () => {
+        this.focusRetryPending = false;
+        tryFocus();
+      });
+    });
+  }
+
+  toggleDetailMode(loc, cx) {
+    const { isDetail } = this.resolvePaneDetailMode(loc);
+    this.detailOverride = isDetail ? "COMPACT" : "DETAIL";
+    cx.notify();
+  }
+
+  getLoadedDiffRowsMap() {
+    const map = new Map();
+    for (const [fp, entry] of this.fullDiffCache.entries()) {
+      if (entry && !entry.loading && !entry.error && Array.isArray(entry.rows) && entry.rows.length > 0) {
+        map.set(fp, entry.rows);
+      }
+    }
+    for (const [fp, entry] of this.detailDiffCache.entries()) {
+      if (entry && !entry.loading && !entry.error && Array.isArray(entry.rows) && entry.rows.length > 0) {
+        map.set(fp, entry.rows);
+      }
+    }
+    return map;
+  }
+
+  scrollDetailRowToTop(rowIdx, totalRows) {
+    if (!Number.isFinite(rowIdx) || rowIdx < 0 || !totalRows) return;
+    try {
+      const vpH = this.detailDiffScroll.viewport_size()?.height || 0;
+      const offsetY = this.detailDiffScroll.offset()?.y || 0;
+      const visibleRows = vpH > 22 ? Math.floor(vpH / 22) : 0;
+      const currentTopRow = Math.floor(offsetY / 22);
+      if (visibleRows > 1 && rowIdx > currentTopRow) {
+        const anchorBottom = Math.min(totalRows - 1, rowIdx + visibleRows - 1);
+        this.detailDiffScroll.scroll_to_item(anchorBottom, "top");
+      } else {
+        this.detailDiffScroll.scroll_to_item(rowIdx, "top");
+      }
+    } catch {
+      // ignore scroll before layout
+    }
+  }
+
+  selectDetailEntry(entry, cx) {
+    if (!entry) return;
+    this.detailSelectedKey = entry.key;
+    this.detailFocusedRowIdx = 0;
+    const cached = this.detailDiffCache.get(entry.filePath);
+    if (!cached) {
+      const ctxKey = this.contextKey;
+      cx.spawn(async (cx) => {
+        await this.loadFullDiff(entry.filePath, ctxKey, { fullFile: true });
+        const loaded = this.detailDiffCache.get(entry.filePath);
+        if (loaded?.rows?.length) {
+          const hunks = findHunkIndices(loaded.rows);
+          if (hunks.length > 0) {
+            this.detailFocusedRowIdx = hunks[0];
+            this.scrollDetailRowToTop(hunks[0], loaded.rows.length);
+          }
+        }
+        cx.notify();
+      });
+    } else if (cached.rows?.length) {
+      const hunks = findHunkIndices(cached.rows);
+      const targetRow = hunks.length > 0 ? hunks[0] : 0;
+      this.detailFocusedRowIdx = targetRow;
+      this.scrollDetailRowToTop(targetRow, cached.rows.length);
+    }
+    cx.notify();
+  }
+
+  stepDetailFile(delta, detailEntries, cx) {
+    if (!detailEntries || detailEntries.length === 0) return;
+    const curIdx = detailEntries.findIndex((e) => e.key === this.detailSelectedKey);
+    const nextIdx =
+      curIdx < 0
+        ? 0
+        : (curIdx + delta + detailEntries.length) % detailEntries.length;
+    this.selectDetailEntry(detailEntries[nextIdx], cx);
+  }
+
+  stepDetailHunk(delta, rows, cx) {
+    const hunks = findHunkIndices(rows);
+    if (hunks.length === 0) return;
+    const nextRow = stepHunkIndex(hunks, this.detailFocusedRowIdx, delta);
+    if (nextRow < 0) return;
+    this.detailFocusedRowIdx = nextRow;
+    this.scrollDetailRowToTop(nextRow, rows.length);
+    cx.notify();
+  }
+
+  stepDetailLine(delta, rows, cx) {
+    if (!Array.isArray(rows) || rows.length === 0) return;
+    const nextRow = Math.max(0, Math.min(rows.length - 1, this.detailFocusedRowIdx + delta));
+    this.detailFocusedRowIdx = nextRow;
+    try {
+      this.detailDiffScroll.scroll_to_item(nextRow, "center");
+    } catch {
+      // ignore scroll before layout
+    }
+    cx.notify();
+  }
+
+  toggleFileReviewed(file, cx, { advanceToNextUnreviewed = false, detailEntries = null } = {}) {
+    if (!file?.path || !this.reviewPath) return;
+    const reviewPath = this.reviewPath;
+    const on = this.on;
+    const cached = this.detailDiffCache.get(file.path) ?? this.fullDiffCache.get(file.path);
+    const loadedRows = cached && !cached.loading && !cached.error ? cached.rows : null;
+    const currentlyReviewed = isFileReviewed(this.reviewDoc, file, loadedRows);
+    const nextReviewed = !currentlyReviewed;
+    const statSig = computeFileStatSignature(file);
+    const diffHash = loadedRows ? computeDiffContentHash(loadedRows) : "";
+
+    cx.spawn(async (cx) => {
+      try {
+        const res = await mutateReviewFile(reviewPath, on, (text) =>
+          setFileReviewedInDocument(text, file.path, nextReviewed, { statSig, diffHash }),
+        );
+        this.reviewDoc = res.doc;
+        if (advanceToNextUnreviewed && nextReviewed && Array.isArray(detailEntries) && detailEntries.length > 1) {
+          const diffRowsByPath = this.getLoadedDiffRowsMap();
+          const curIdx = detailEntries.findIndex((e) => e.key === this.detailSelectedKey);
+          for (let step = 1; step < detailEntries.length; step++) {
+            const candidate = detailEntries[(Math.max(0, curIdx) + step) % detailEntries.length];
+            const candRows = diffRowsByPath.get(candidate.filePath) ?? null;
+            if (!isFileReviewed(this.reviewDoc, candidate.gitFile, candRows)) {
+              this.selectDetailEntry(candidate, cx);
+              break;
+            }
+          }
+        }
+      } catch (err) {
+        this.actionError = String(err?.message ?? err);
+      } finally {
+        cx.notify();
+      }
+    });
+  }
+
+  openInFloatingNvim(filePath, line = 1, { topicTitle = "", fileSummary = "" } = {}, cx) {
+    if (!this.root || !filePath || this.openingNvim) return;
+    const root = this.root;
+    const on = this.on;
+    const targetLine = Number(line) > 0 ? Math.floor(Number(line)) : 1;
+    const previousPane = focused()?.pane ?? null;
+    this.openingNvim = true;
+    this.actionError = null;
+    cx?.notify?.();
+
+    cx.spawn(async (cx) => {
+      try {
+        const args = [
+          "run",
+          "--json",
+          "--bg",
+          "--rm",
+          "--no-parent",
+          ...(on ? ["--on", on] : []),
+          "--cwd",
+          root,
+          "--",
+          "nvim",
+          `+${targetLine}`,
+          filePath,
+        ];
+        const res = await hc(args);
+        if (res.code !== 0) {
+          let msg = (res.stderr || res.stdout || `exit ${res.code}`).trim();
+          try {
+            const parsed = JSON.parse(res.stderr);
+            if (parsed?.error?.message) msg = parsed.error.message;
+          } catch {
+            // keep raw stderr
+          }
+          throw new Error(`Could not launch nvim: ${msg}`);
+        }
+        const parsed = JSON.parse(res.stdout);
+        const address = parsed?.address;
+        if (!address) throw new Error("hc run did not return a terminal address for nvim.");
+
+        openOverlay({
+          kind: "dialog",
+          width: 0.92,
+          height: 0.9,
+          layout: {
+            type: "column",
+            children: [
+              {
+                type: "block",
+                size: { px: 28 },
+                content: {
+                  mod: MOD_NAME,
+                  props: {
+                    role: "nvim-bar",
+                    terminal: address,
+                    filePath,
+                    line: targetLine,
+                    topicTitle,
+                    fileSummary,
+                    previousPane,
+                  },
+                },
+              },
+              { type: "block", content: { terminal: address } },
+            ],
+          },
+        });
+      } catch (err) {
+        this.actionError = String(err?.message ?? err);
+        notify({
+          title: "Neovim",
+          body: this.actionError,
+          level: "error",
+        });
+      } finally {
+        this.openingNvim = false;
+        cx.notify();
+      }
+    });
   }
 
   // ===========================================================================
@@ -2287,6 +2735,8 @@ export default class GitReviewView extends View {
 
     const fileLevelThreads = item.threads.filter((t) => !t.lineNumber || !isDiffOpen);
     const activeFileThreads = item.threads.filter((t) => t.status !== "resolved");
+    const loadedRows = fullDiffEntry && !fullDiffEntry.loading && !fullDiffEntry.error ? fullDiffEntry.rows : null;
+    const reviewed = isFileReviewed(this.reviewDoc, file, loadedRows);
 
     const checkIcon = file.staged ? "check-square" : file.partiallyStaged ? "minus-square" : "square";
     const checkColor = file.staged ? p.green : file.partiallyStaged ? p.yellow : p.dim;
@@ -2402,6 +2852,52 @@ export default class GitReviewView extends View {
                   .child(div().text_color(p.green).child(`+${file.additions}`))
                   .child(div().text_color(p.dim).child("/"))
                   .child(div().text_color(p.red).child(`-${file.deletions}`)),
+              )
+              .child(
+                div()
+                  .id(`frev-btn-${diffKey}`)
+                  .size(18)
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .rounded(3)
+                  .text_color(reviewed ? p.teal : p.dim)
+                  .when(reviewed, (el) => el.bg(withAlpha(p.teal, "22")))
+                  .cursor_pointer()
+                  .hover((s) => s.bg(p.surface0).text_color(p.teal))
+                  .on_mouse_down("left", stop)
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    this.toggleFileReviewed(file, cx);
+                  })
+                  .child(icon("check", 10)),
+              )
+              .child(
+                div()
+                  .id(`fnvim-btn-${diffKey}`)
+                  .size(18)
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .rounded(3)
+                  .text_color(p.dim)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(p.surface0).text_color(p.teal))
+                  .on_mouse_down("left", stop)
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    const firstLine = resolveTargetLineForRow(
+                      loadedRows || parseDiffLines(hunkInfo.lines),
+                      0,
+                    );
+                    this.openInFloatingNvim(
+                      file.path,
+                      firstLine,
+                      { fileSummary: item.summary || "" },
+                      cx,
+                    );
+                  })
+                  .child(icon("code", 10)),
               )
               .child(
                 div()
@@ -2920,6 +3416,1006 @@ export default class GitReviewView extends View {
       );
   }
 
+  renderDetailWorkspace({
+    topicGroups,
+    detailEntries,
+    activeEntry,
+    activeRows,
+    activeDiffEntry,
+    diffRowsByPath,
+    p,
+    mono,
+    nowMs,
+    cx,
+  }) {
+    const stop = (_e, cx) => cx.stop_propagation();
+
+    // Build left outline rows (grouped by Topic in TOPIC mode, flat in FILE mode)
+    const renderOutlineRow = (entry) => {
+      const file = entry.gitFile;
+      const isSelected = activeEntry?.key === entry.key;
+      const loadedRows = diffRowsByPath.get(file.path) ?? null;
+      const reviewed = isFileReviewed(this.reviewDoc, file, loadedRows);
+      const badge = this.statusBadgeColors(file.status, p);
+      const activeThreads = entry.threads.filter((t) => t.status !== "resolved");
+
+      return h_flex()
+        .id(`out-row-${entry.key}`)
+        .w_full()
+        .min_h(26)
+        .px(6)
+        .py(3)
+        .gap(5)
+        .items_center()
+        .justify_between()
+        .rounded(4)
+        .border_l(2)
+        .border_color(isSelected ? p.mauve : "#00000000")
+        .bg(isSelected ? withAlpha(p.mauve, "1e") : "#00000000")
+        .cursor_pointer()
+        .hover((s) => s.bg(isSelected ? withAlpha(p.mauve, "28") : p.hover))
+        .on_click((_e, cx) => {
+          this.detailFocusPane = "FILES";
+          this.selectDetailEntry(entry, cx);
+        })
+        .child(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(5)
+            .items_center()
+            .child(
+              div()
+                .id(`out-rev-${entry.key}`)
+                .size(16)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(3)
+                .border_1()
+                .border_color(reviewed ? withAlpha(p.teal, "66") : p.border)
+                .bg(reviewed ? withAlpha(p.teal, "24") : "#00000000")
+                .text_color(reviewed ? p.teal : p.dim)
+                .hover((s) => s.border_color(p.teal).text_color(p.teal))
+                .on_mouse_down("left", stop)
+                .on_click((_e, cx) => {
+                  cx.stop_propagation();
+                  this.toggleFileReviewed(file, cx);
+                })
+                .when(reviewed, (el) => el.child(icon("check", 9))),
+            )
+            .child(
+              div()
+                .w(15)
+                .h(15)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(3)
+                .bg(badge.bg)
+                .font_family(mono)
+                .text_size(9)
+                .font_bold()
+                .text_color(badge.fg)
+                .child(file.status),
+            )
+            .child(
+              v_flex()
+                .flex_1()
+                .min_w(0)
+                .child(
+                  div()
+                    .truncate()
+                    .font_family(mono)
+                    .text_size(10.5)
+                    .when(isSelected, (el) => el.font_semibold().text_color(p.text))
+                    .when(!isSelected, (el) => el.text_color(reviewed ? p.dim : p.text))
+                    .child(file.name),
+                )
+                .when(Boolean(file.dir), (el) =>
+                  el.child(
+                    div()
+                      .truncate()
+                      .font_family(mono)
+                      .text_size(9)
+                      .text_color(p.dim)
+                      .child(file.dir),
+                  ),
+                ),
+            ),
+        )
+        .child(
+          h_flex()
+            .flex_none()
+            .gap(4)
+            .items_center()
+            .font_family(mono)
+            .text_size(9)
+            .when(activeThreads.length > 0, (el) =>
+              el.child(
+                h_flex()
+                  .px(3)
+                  .gap(2)
+                  .items_center()
+                  .rounded(3)
+                  .bg(withAlpha(p.yellow, "22"))
+                  .text_color(p.yellow)
+                  .child(icon("message-square", 8))
+                  .child(String(activeThreads.length)),
+              ),
+            )
+            .child(
+              h_flex()
+                .gap(1)
+                .child(div().text_color(p.green).child(`+${file.additions}`))
+                .child(div().text_color(p.red).child(`-${file.deletions}`)),
+            ),
+        );
+    };
+
+    const outlineChildren = [];
+    if (this.viewMode === "TOPIC") {
+      const entriesByTopic = new Map();
+      for (const e of detailEntries) {
+        const list = entriesByTopic.get(e.topicId) ?? [];
+        list.push(e);
+        entriesByTopic.set(e.topicId, list);
+      }
+      for (let ti = 0; ti < topicGroups.length; ti++) {
+        const group = topicGroups[ti];
+        const groupEntries = entriesByTopic.get(group.id) ?? [];
+        if (groupEntries.length === 0) continue;
+        const reviewedInGroup = groupEntries.filter((e) =>
+          isFileReviewed(this.reviewDoc, e.gitFile, diffRowsByPath.get(e.filePath) ?? null),
+        ).length;
+
+        outlineChildren.push(
+          v_flex()
+            .id(`out-tpc-${group.id}`)
+            .w_full()
+            .gap(2)
+            .pb(4)
+            .child(
+              h_flex()
+                .px(5)
+                .py(3)
+                .gap(5)
+                .items_center()
+                .justify_between()
+                .rounded(4)
+                .bg(withAlpha(p.surface0, "88"))
+                .child(
+                  h_flex()
+                    .flex_1()
+                    .min_w(0)
+                    .gap(5)
+                    .items_center()
+                    .child(
+                      div()
+                        .px(4)
+                        .py(0.5)
+                        .flex_none()
+                        .rounded(3)
+                        .bg(group.isUnattributed ? p.mantle : withAlpha(p.mauve, "24"))
+                        .font_family(mono)
+                        .text_size(8.5)
+                        .font_semibold()
+                        .text_color(group.isUnattributed ? p.dim : p.mauve)
+                        .child(group.isUnattributed ? "Other" : `T${ti + 1}`),
+                    )
+                    .child(
+                      div()
+                        .flex_1()
+                        .min_w(0)
+                        .truncate()
+                        .text_size(10.5)
+                        .font_semibold()
+                        .text_color(group.isUnattributed ? p.subtext : p.text)
+                        .child(group.title),
+                    ),
+                )
+                .child(
+                  div()
+                    .flex_none()
+                    .font_family(mono)
+                    .text_size(9)
+                    .text_color(reviewedInGroup === groupEntries.length ? p.teal : p.dim)
+                    .child(`${reviewedInGroup}/${groupEntries.length}`),
+                ),
+            )
+            .children(groupEntries.map(renderOutlineRow)),
+        );
+      }
+    } else {
+      for (const entry of detailEntries) {
+        outlineChildren.push(renderOutlineRow(entry));
+      }
+    }
+
+    const filesPaneActive = this.detailFocusPane === "FILES";
+    const diffPaneActive = this.detailFocusPane === "DIFF";
+
+    // Build right active file pane
+    let rightPane;
+    if (!activeEntry) {
+      rightPane = v_flex()
+        .flex_1()
+        .min_w(0)
+        .h_full()
+        .items_center()
+        .justify_center()
+        .bg(p.base)
+        .rounded(6)
+        .border_1()
+        .border_color(diffPaneActive ? p.mauve : p.border)
+        .font_family(mono)
+        .text_size(11)
+        .text_color(p.dim)
+        .on_click((_e, cx) => {
+          this.detailFocusPane = "DIFF";
+          cx.notify();
+        })
+        .child(
+          this.error
+            ? this.error
+            : this.files.length > 0
+              ? "No changes match the active filter."
+              : "Working tree clean — ready for next task.",
+        );
+    } else {
+      const file = activeEntry.gitFile;
+      const diffKey = activeEntry.key;
+      const fileCommentKey = `detail-file-cmt::${diffKey}`;
+      const badge = this.statusBadgeColors(file.status, p);
+      const reviewed = isFileReviewed(this.reviewDoc, file, activeRows.length ? activeRows : null);
+      const hunkSpans = findHunkSpans(activeRows);
+      const hunks = hunkSpans.map((s) => s.start);
+      let activeHunkNum = 0;
+      for (let i = 0; i < hunkSpans.length; i++) {
+        if (hunkSpans[i].start <= this.detailFocusedRowIdx) activeHunkNum = i + 1;
+      }
+      if (activeHunkNum === 0 && hunkSpans.length > 0) activeHunkNum = 1;
+
+      const fileLevelThreads = activeEntry.threads.filter((t) => !t.lineNumber);
+      const visibleFileThreads = activeEntry.threads.filter(
+        (t) => this.showResolvedThreads || t.status !== "resolved",
+      );
+
+      const threadsByLine = new Map();
+      for (const t of visibleFileThreads) {
+        if (t.lineNumber) {
+          const list = threadsByLine.get(t.lineNumber) ?? [];
+          list.push(t);
+          threadsByLine.set(t.lineNumber, list);
+        }
+      }
+
+      const activeIdx = detailEntries.findIndex((e) => e.key === activeEntry.key);
+      const targetNvimLine = resolveTargetLineForRow(activeRows, this.detailFocusedRowIdx);
+      const focusedRow = activeRows[this.detailFocusedRowIdx] ?? null;
+
+      let maxChars = 80;
+      for (let i = 0; i < activeRows.length; i++) {
+        const len = activeRows[i]?.text?.length || 0;
+        if (len > maxChars) maxChars = len;
+      }
+      const diffMinWidth = Math.min(4800, Math.max(640, Math.ceil(maxChars * 7.2) + 120));
+
+      const isDetailComposerForActiveFile = Boolean(
+        this.composerTarget &&
+          this.composerTarget.filePath === file.path &&
+          !this.composerTarget.key.startsWith("reply::"),
+      );
+
+      const hunkOrdinalByRowIdx = new Map();
+      for (let hi = 0; hi < hunks.length; hi++) {
+        hunkOrdinalByRowIdx.set(hunks[hi], hi + 1);
+      }
+
+      const activeHunkIdx = activeHunkNum > 0 ? activeHunkNum - 1 : -1;
+      const activeHunkStart = activeHunkIdx >= 0 ? hunkSpans[activeHunkIdx].start : -1;
+      const activeHunkEnd = activeHunkIdx >= 0 ? hunkSpans[activeHunkIdx].end : -1;
+
+      const renderVirtualDiffRow = (idx) => {
+        const row = activeRows[idx];
+        if (!row) return div().h(22);
+        const isFocusedRow = idx === this.detailFocusedRowIdx;
+        const inActiveHunk =
+          activeHunkStart >= 0 && idx >= activeHunkStart && idx < activeHunkEnd;
+
+        if (row.kind === "section") {
+          return h_flex()
+            .w_full()
+            .h(22)
+            .px(10)
+            .items_center()
+            .bg(withAlpha(p.surface0, "aa"))
+            .font_family(mono)
+            .text_size(10.5)
+            .text_color(p.mauve)
+            .font_semibold()
+            .child(row.text);
+        }
+
+        if (row.kind === "@") {
+          const hunkOrdinal = hunkOrdinalByRowIdx.get(idx) ?? 1;
+          const isCurrentHunkHeader = idx === activeHunkStart;
+          return h_flex()
+            .w_full()
+            .h(22)
+            .px(8)
+            .gap(8)
+            .items_center()
+            .border_l(2)
+            .border_color(isCurrentHunkHeader ? p.mauve : "#00000000")
+            .bg(
+              isCurrentHunkHeader
+                ? withAlpha(p.mauve, isFocusedRow ? "30" : "22")
+                : withAlpha(p.surface0, "77"),
+            )
+            .font_family(mono)
+            .text_size(10)
+            .child(
+              div()
+                .px(4)
+                .flex_none()
+                .rounded(3)
+                .bg(isCurrentHunkHeader ? withAlpha(p.mauve, "33") : p.mantle)
+                .text_size(9)
+                .font_semibold()
+                .text_color(isCurrentHunkHeader ? p.mauve : p.subtext)
+                .child(`H${hunkOrdinal}/${hunks.length}`),
+            )
+            .child(
+              div()
+                .whitespace_nowrap()
+                .text_color(isCurrentHunkHeader ? p.text : p.dim)
+                .child(row.text),
+            );
+        }
+
+        const isAdd = row.kind === "+";
+        const isDel = row.kind === "-";
+        const lineNum = row.lineNumber;
+        const lineThreads = lineNum && !isDel ? threadsByLine.get(lineNum) ?? [] : [];
+
+        return h_flex()
+          .w_full()
+          .h(22)
+          .px(6)
+          .gap(6)
+          .items_center()
+          .border_l(2)
+          .border_color(
+            isFocusedRow ? p.mauve : inActiveHunk ? withAlpha(p.mauve, "55") : "#00000000",
+          )
+          .font_family(mono)
+          .text_size(11)
+          .when(isFocusedRow, (el) => el.bg(withAlpha(p.mauve, "28")))
+          .when(!isFocusedRow && inActiveHunk && isAdd, (el) => el.bg(withAlpha(p.green, "26")))
+          .when(!isFocusedRow && inActiveHunk && isDel, (el) => el.bg(withAlpha(p.red, "26")))
+          .when(!isFocusedRow && inActiveHunk && !isAdd && !isDel, (el) =>
+            el.bg(withAlpha(p.mauve, "10")),
+          )
+          .when(!isFocusedRow && !inActiveHunk && isAdd, (el) => el.bg(withAlpha(p.green, "16")))
+          .when(!isFocusedRow && !inActiveHunk && isDel, (el) => el.bg(withAlpha(p.red, "16")))
+          .when(isAdd, (el) => el.text_color(p.green))
+          .when(isDel, (el) => el.text_color(p.red))
+          .when(!isAdd && !isDel, (el) => el.text_color(p.subtext))
+          .child(
+            div()
+              .w(36)
+              .flex_none()
+              .text_right()
+              .text_color(isFocusedRow ? p.text : p.dim)
+              .child(lineNum !== null && lineNum !== undefined ? String(lineNum) : ""),
+          )
+          .when(lineThreads.length > 0, (el) =>
+            el.child(
+              div()
+                .px(4)
+                .flex_none()
+                .rounded(3)
+                .bg(withAlpha(p.yellow, "2a"))
+                .text_size(9)
+                .font_semibold()
+                .text_color(p.yellow)
+                .child(`#${lineThreads.length}`),
+            ),
+          )
+          .child(div().whitespace_nowrap().child(row.text || " "));
+      };
+
+      const stageIcon = file.staged ? "check-square" : file.partiallyStaged ? "minus-square" : "square";
+      const stageColor = file.staged ? p.green : file.partiallyStaged ? p.yellow : p.dim;
+
+      rightPane = v_flex()
+        .flex_1()
+        .min_w(0)
+        .h_full()
+        .min_h(0)
+        .bg(p.base)
+        .rounded(6)
+        .border_1()
+        .border_color(diffPaneActive ? p.mauve : p.border)
+        .overflow_hidden()
+        .on_mouse_down("left", (_e, cx) => {
+          if (this.detailFocusPane !== "DIFF") {
+            this.detailFocusPane = "DIFF";
+            cx.notify();
+          }
+        })
+        // Pinned File + Action Toolbar
+        .child(
+          v_flex()
+            .flex_none()
+            .bg(withAlpha(p.mantle, "f0"))
+            .border_b(1)
+            .border_color(p.border)
+            .child(
+              h_flex()
+                .px(10)
+                .py(6)
+                .gap(8)
+                .items_center()
+                .justify_between()
+                .font_family(mono)
+                .child(
+                  h_flex()
+                    .flex_1()
+                    .min_w(0)
+                    .gap(6)
+                    .items_center()
+                    .child(
+                      div()
+                        .id("detail-stage-file")
+                        .size(20)
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(4)
+                        .text_color(stageColor)
+                        .cursor_pointer()
+                        .hover((s) => s.bg(p.surface0).text_color(p.green))
+                        .on_mouse_down("left", stop)
+                        .on_click((_e, cx) => this.toggleStageFile(file, cx))
+                        .child(icon(stageIcon, 13)),
+                    )
+                    .child(
+                      div()
+                        .w(18)
+                        .h(18)
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(3)
+                        .bg(badge.bg)
+                        .text_size(9.5)
+                        .font_bold()
+                        .text_color(badge.fg)
+                        .child(file.status),
+                    )
+                    .child(
+                      h_flex()
+                        .flex_1()
+                        .min_w(0)
+                        .gap(1)
+                        .items_baseline()
+                        .when(Boolean(file.dir), (el) =>
+                          el.child(div().text_size(11).text_color(p.dim).truncate().child(file.dir)),
+                        )
+                        .child(div().text_size(12).font_semibold().text_color(p.text).child(file.name)),
+                    )
+                    .child(
+                      h_flex()
+                        .flex_none()
+                        .gap(2)
+                        .text_size(10.5)
+                        .child(div().text_color(p.green).child(`+${file.additions}`))
+                        .child(div().text_color(p.dim).child("/"))
+                        .child(div().text_color(p.red).child(`-${file.deletions}`)),
+                    ),
+                )
+                .child(
+                  h_flex()
+                    .flex_none()
+                    .gap(4)
+                    .items_center()
+                    .text_size(10)
+                    // Prev / Next Hunk
+                    .when(hunks.length > 0, (el) =>
+                      el.child(
+                        h_flex()
+                          .px(4)
+                          .h(22)
+                          .gap(3)
+                          .items_center()
+                          .rounded(4)
+                          .bg(p.surface0)
+                          .border_1()
+                          .border_color(p.border)
+                          .child(
+                            div()
+                              .id("detail-prev-hunk")
+                              .px(3)
+                              .text_color(p.subtext)
+                              .cursor_pointer()
+                              .hover((s) => s.text_color(p.text))
+                              .on_mouse_down("left", stop)
+                              .on_click((_e, cx) => this.stepDetailHunk(-1, activeRows, cx))
+                              .child("["),
+                          )
+                          .child(
+                            div()
+                              .text_size(9.5)
+                              .text_color(p.dim)
+                              .child(`H${activeHunkNum}/${hunks.length}`),
+                          )
+                          .child(
+                            div()
+                              .id("detail-next-hunk")
+                              .px(3)
+                              .text_color(p.subtext)
+                              .cursor_pointer()
+                              .hover((s) => s.text_color(p.text))
+                              .on_mouse_down("left", stop)
+                              .on_click((_e, cx) => this.stepDetailHunk(1, activeRows, cx))
+                              .child("]"),
+                          ),
+                      ),
+                    )
+                    // Prev / Next File
+                    .child(
+                      h_flex()
+                        .px(4)
+                        .h(22)
+                        .gap(3)
+                        .items_center()
+                        .rounded(4)
+                        .bg(p.surface0)
+                        .border_1()
+                        .border_color(p.border)
+                        .child(
+                          div()
+                            .id("detail-prev-file")
+                            .px(3)
+                            .text_color(p.subtext)
+                            .cursor_pointer()
+                            .hover((s) => s.text_color(p.text))
+                            .on_mouse_down("left", stop)
+                            .on_click((_e, cx) => this.stepDetailFile(-1, detailEntries, cx))
+                            .child("p"),
+                        )
+                        .child(
+                          div()
+                            .text_size(9.5)
+                            .text_color(p.dim)
+                            .child(`${activeIdx + 1}/${detailEntries.length}`),
+                        )
+                        .child(
+                          div()
+                            .id("detail-next-file")
+                            .px(3)
+                            .text_color(p.subtext)
+                            .cursor_pointer()
+                            .hover((s) => s.text_color(p.text))
+                            .on_mouse_down("left", stop)
+                            .on_click((_e, cx) => this.stepDetailFile(1, detailEntries, cx))
+                            .child("n"),
+                        ),
+                    )
+                    // Open in floating Neovim
+                    .child(
+                      h_flex()
+                        .id("detail-open-nvim")
+                        .h(22)
+                        .px(7)
+                        .gap(4)
+                        .items_center()
+                        .rounded(4)
+                        .border_1()
+                        .border_color(withAlpha(p.teal, "66"))
+                        .bg(withAlpha(p.teal, "20"))
+                        .text_color(p.teal)
+                        .font_semibold()
+                        .cursor_pointer()
+                        .hover((s) => s.bg(withAlpha(p.teal, "34")))
+                        .on_mouse_down("left", stop)
+                        .on_click((_e, cx) =>
+                          this.openInFloatingNvim(
+                            file.path,
+                            targetNvimLine,
+                            {
+                              topicTitle: activeEntry.topicTitle,
+                              fileSummary: activeEntry.summary,
+                            },
+                            cx,
+                          ),
+                        )
+                        .child(icon("code", 10))
+                        .child(this.openingNvim ? "Opening…" : `nvim :${targetNvimLine}`),
+                    )
+                    // Comment on focused line / file button
+                    .child(
+                      h_flex()
+                        .id("detail-file-cmt")
+                        .h(22)
+                        .px(6)
+                        .gap(3)
+                        .items_center()
+                        .rounded(4)
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.surface0)
+                        .text_color(p.subtext)
+                        .cursor_pointer()
+                        .hover((s) => s.bg(p.hover).text_color(p.mauve))
+                        .on_mouse_down("left", stop)
+                        .on_click((_e, cx) => {
+                          this.openComposer(
+                            {
+                              key: `detail-line::${diffKey}::${this.detailFocusedRowIdx}`,
+                              topicId: activeEntry.topicId,
+                              filePath: file.path,
+                              lineNumber: targetNvimLine,
+                              lineRange: targetNvimLine ? `L${targetNvimLine}` : activeEntry.lineRange || "",
+                              codeExcerpt: focusedRow?.text || "",
+                            },
+                            cx,
+                          );
+                        })
+                        .child(icon("message-square", 10))
+                        .child(targetNvimLine ? `L${targetNvimLine}` : "Note"),
+                    )
+                    // Reviewed toggle pill
+                    .child(
+                      h_flex()
+                        .id("detail-toggle-reviewed")
+                        .h(22)
+                        .px(7)
+                        .gap(4)
+                        .items_center()
+                        .rounded(4)
+                        .border_1()
+                        .border_color(reviewed ? withAlpha(p.teal, "77") : p.border)
+                        .bg(reviewed ? withAlpha(p.teal, "26") : p.surface0)
+                        .text_color(reviewed ? p.teal : p.subtext)
+                        .font_semibold()
+                        .cursor_pointer()
+                        .hover((s) => s.bg(withAlpha(p.teal, "34")).text_color(p.teal))
+                        .on_mouse_down("left", stop)
+                        .on_click((_e, cx) =>
+                          this.toggleFileReviewed(file, cx, {
+                            advanceToNextUnreviewed: !reviewed,
+                            detailEntries,
+                          }),
+                        )
+                        .child(icon("check", 10))
+                        .child(reviewed ? "Reviewed" : "Mark Reviewed"),
+                    ),
+                ),
+            )
+            // Pinned Topic Context & File Summary strip
+            .when(
+              Boolean(activeEntry.topicTitle || activeEntry.topicRationale || activeEntry.summary),
+              (el) =>
+                el.child(
+                  v_flex()
+                    .px(10)
+                    .py(5)
+                    .gap(2)
+                    .border_t(1)
+                    .border_color(withAlpha(p.border, "aa"))
+                    .bg(
+                      activeEntry.isUnattributed
+                        ? withAlpha(p.surface0, "44")
+                        : withAlpha(p.mauve, "10"),
+                    )
+                    .when(Boolean(activeEntry.topicTitle), (ctxEl) =>
+                      ctxEl.child(
+                        h_flex()
+                          .gap(6)
+                          .items_center()
+                          .child(
+                            div()
+                              .px(5)
+                              .py(0.5)
+                              .flex_none()
+                              .rounded(3)
+                              .bg(
+                                activeEntry.isUnattributed
+                                  ? p.surface0
+                                  : withAlpha(p.mauve, "24"),
+                              )
+                              .font_family(mono)
+                              .text_size(9)
+                              .font_semibold()
+                              .text_color(activeEntry.isUnattributed ? p.dim : p.mauve)
+                              .child(
+                                activeEntry.isUnattributed
+                                  ? "Unattributed"
+                                  : activeEntry.topicIndex >= 0
+                                    ? `Topic ${activeEntry.topicIndex + 1}`
+                                    : "Topic",
+                              ),
+                          )
+                          .child(
+                            div()
+                              .text_size(11)
+                              .font_semibold()
+                              .text_color(p.text)
+                              .child(activeEntry.topicTitle),
+                          ),
+                      ),
+                    )
+                    .when(Boolean(activeEntry.topicRationale), (ctxEl) =>
+                      ctxEl.child(
+                        div()
+                          .text_size(10.5)
+                          .text_color(p.subtext)
+                          .child(activeEntry.topicRationale),
+                      ),
+                    )
+                    .when(Boolean(activeEntry.summary), (ctxEl) =>
+                      ctxEl.child(
+                        div()
+                          .text_size(10.5)
+                          .text_color(p.teal)
+                          .child(`↳ File note: ${activeEntry.summary}`),
+                      ),
+                    ),
+                ),
+            ),
+        )
+        // Virtualized Diff Area (handles thousands of lines smoothly)
+        .child(
+          div()
+            .flex_1()
+            .min_h(0)
+            .relative()
+            .bg(p.crust)
+            .when(!activeDiffEntry || activeDiffEntry.loading, (el) =>
+              el.child(
+                div()
+                  .p(12)
+                  .font_family(mono)
+                  .text_size(11)
+                  .text_color(p.dim)
+                  .child("Loading git diff…"),
+              ),
+            )
+            .when(Boolean(activeDiffEntry?.error), (el) =>
+              el.child(
+                div()
+                  .p(12)
+                  .font_family(mono)
+                  .text_size(11)
+                  .text_color(p.red)
+                  .child(activeDiffEntry.error),
+              ),
+            )
+            .when(
+              Boolean(activeDiffEntry && !activeDiffEntry.loading && !activeDiffEntry.error),
+              (el) =>
+                el
+                  .child(
+                    div()
+                      .id("detail-diff-x")
+                      .absolute()
+                      .inset_0()
+                      .overflow_x_scrollbar()
+                      .child(
+                        div()
+                          .w_full()
+                          .min_w(diffMinWidth)
+                          .h_full()
+                          .child(
+                            v_virtual_list(
+                              "detail-diff-vlist",
+                              activeRows.length,
+                              22,
+                              (i) => String(i),
+                              (range) => {
+                                const out = [];
+                                for (let i = range.start; i < range.end; i++) {
+                                  out.push(renderVirtualDiffRow(i));
+                                }
+                                return out;
+                              },
+                            )
+                              .track_scroll(this.detailDiffScroll)
+                              .on_item_click((key, cx) => {
+                                const idx = Number(key);
+                                if (!Number.isFinite(idx) || idx < 0 || idx >= activeRows.length) return;
+                                this.detailFocusPane = "DIFF";
+                                if (this.detailFocusedRowIdx === idx) {
+                                  const row = activeRows[idx];
+                                  const lineNum = resolveTargetLineForRow(activeRows, idx);
+                                  this.openComposer(
+                                    {
+                                      key: `detail-line::${diffKey}::${idx}`,
+                                      topicId: activeEntry.topicId,
+                                      filePath: file.path,
+                                      lineNumber: lineNum,
+                                      lineRange: lineNum ? `L${lineNum}` : "",
+                                      codeExcerpt: row?.text || "",
+                                    },
+                                    cx,
+                                  );
+                                } else {
+                                  this.detailFocusedRowIdx = idx;
+                                  cx.notify();
+                                }
+                              })
+                              .size_full(),
+                          ),
+                      ),
+                  )
+                  .child(
+                    Scrollbar.vertical("detail-diff-vlist")
+                      .viewport_from_layout()
+                      .absolute()
+                      .inset_0(),
+                  ),
+            ),
+        )
+        // Docked Comments & Inline Composer Drawer (for active file)
+        .when(isDetailComposerForActiveFile || visibleFileThreads.length > 0, (el) =>
+          el.child(
+            v_flex()
+              .id("detail-threads-drawer")
+              .flex_none()
+              .max_h(190)
+              .overflow_y_scrollbar()
+              .px(10)
+              .py(6)
+              .gap(4)
+              .bg(p.mantle)
+              .border_t(1)
+              .border_color(p.border)
+              .when(isDetailComposerForActiveFile, (d) =>
+                d
+                  .child(
+                    div()
+                      .font_family(mono)
+                      .text_size(9.5)
+                      .text_color(p.mauve)
+                      .child(
+                        `Commenting on ${file.name}${this.composerTarget.lineRange ? ` (${this.composerTarget.lineRange})` : ""}`,
+                      ),
+                  )
+                  .child(this.renderInlineComposer(this.composerTarget.key, p, mono)),
+              )
+              .children(
+                visibleFileThreads
+                  .map((t) => this.renderThreadCard(t, `dth-${diffKey}`, p, mono, nowMs))
+                  .filter(Boolean),
+              ),
+          ),
+        )
+        // Keybinding hint bar
+        .child(
+          h_flex()
+            .h(20)
+            .flex_none()
+            .px(10)
+            .gap(10)
+            .items_center()
+            .bg(withAlpha(p.surface0, "66"))
+            .border_t(1)
+            .border_color(p.border)
+            .font_family(mono)
+            .text_size(9)
+            .text_color(p.dim)
+            .child(
+              div()
+                .font_semibold()
+                .text_color(p.mauve)
+                .child(filesPaneActive ? "[Files]" : "[Diff]"),
+            )
+            .child("h/l pane")
+            .child(filesPaneActive ? "j/k file" : "j/k hunk · J/K line")
+            .child("v reviewed (V next)")
+            .child("c comment")
+            .child("o nvim")
+            .child("s stage")
+            .child("d compact"),
+        );
+    }
+
+    return h_flex()
+      .flex_1()
+      .min_h(0)
+      .w_full()
+      .p(6)
+      .gap(6)
+      .bg(p.crust)
+      .items_stretch()
+      // Left File / Topic Outline Sidebar
+      .child(
+        v_flex()
+          .w(265)
+          .flex_none()
+          .h_full()
+          .min_h(0)
+          .bg(p.mantle)
+          .rounded(6)
+          .border_1()
+          .border_color(filesPaneActive ? p.mauve : p.border)
+          .overflow_hidden()
+          .on_mouse_down("left", (_e, cx) => {
+            if (this.detailFocusPane !== "FILES") {
+              this.detailFocusPane = "FILES";
+              cx.notify();
+            }
+          })
+          .child(
+            h_flex()
+              .h(22)
+              .flex_none()
+              .px(8)
+              .items_center()
+              .justify_between()
+              .bg(filesPaneActive ? withAlpha(p.mauve, "1c") : withAlpha(p.surface0, "66"))
+              .border_b(1)
+              .border_color(filesPaneActive ? withAlpha(p.mauve, "55") : p.border)
+              .font_family(mono)
+              .text_size(9.5)
+              .child(
+                div()
+                  .font_semibold()
+                  .text_color(filesPaneActive ? p.mauve : p.dim)
+                  .child(this.viewMode === "TOPIC" ? "Topics & Files" : "Files"),
+              )
+              .child(
+                div()
+                  .text_size(9)
+                  .text_color(filesPaneActive ? p.text : p.dim)
+                  .child(`${detailEntries.length}`),
+              ),
+          )
+          .child(
+            div()
+              .flex_1()
+              .min_h(0)
+              .relative()
+              .child(
+                v_flex()
+                  .id("detail-outline-list")
+                  .track_scroll(this.outlineScroll)
+                  .absolute()
+                  .inset_0()
+                  .overflow_y_scroll()
+                  .p(5)
+                  .gap(3)
+                  .children(outlineChildren)
+                  .when(outlineChildren.length === 0, (el) =>
+                    el.child(
+                      div()
+                        .py(18)
+                        .px(8)
+                        .font_family(mono)
+                        .text_size(10.5)
+                        .text_color(p.dim)
+                        .child(
+                          this.files.length > 0
+                            ? "No files match filter."
+                            : "Working tree clean.",
+                        ),
+                    ),
+                  ),
+              )
+              .child(Scrollbar.vertical("detail-outline-list").absolute().inset_0()),
+          ),
+      )
+      // Right Active File Diff Viewer
+      .child(rightPane);
+  }
+
   renderPane(cx) {
     const loc = this.currentLocation();
     if (!checking()) {
@@ -2939,18 +4435,85 @@ export default class GitReviewView extends View {
     const stop = (_e, cx) => cx.stop_propagation();
     const nowMs = Date.now();
 
+    const { isZoomed, zoomChanged, isDetail, myPane } = this.resolvePaneDetailMode(loc);
+    const paneFocused = Boolean(myPane?.focused);
+    if (!checking()) {
+      const gainedPaneFocus = paneFocused && !this.lastPaneFocused;
+      this.lastPaneFocused = paneFocused;
+      if (
+        paneFocused &&
+        !this.searchFocused &&
+        !this.composerFocused &&
+        (gainedPaneFocus || zoomChanged || !this.handle.is_focused())
+      ) {
+        this.schedulePaneFocus(cx);
+      }
+    }
+    const diffRowsByPath = this.getLoadedDiffRowsMap();
+    const reviewStats = countReviewedFiles(this.reviewDoc, this.files, diffRowsByPath);
+
     const topicGroups = buildTopicGroups(
       this.files,
       this.reviewDoc.topics,
       this.reviewDoc.threads,
-      { filter: this.filter, query: this.query },
+      {
+        filter: this.filter,
+        query: this.query,
+        reviewDoc: this.reviewDoc,
+        diffRowsByPath,
+      },
     );
     const visibleFiles = filterFilesForReview(
       this.files,
       this.reviewDoc.topics,
       this.reviewDoc.threads,
-      { filter: this.filter, query: this.query },
+      {
+        filter: this.filter,
+        query: this.query,
+        reviewDoc: this.reviewDoc,
+        diffRowsByPath,
+      },
     );
+    const detailEntries = buildDetailFileList({
+      topicGroups,
+      visibleFiles,
+      topics: this.reviewDoc.topics,
+      threads: this.reviewDoc.threads,
+      viewMode: this.viewMode,
+      filter: this.filter,
+      reviewDoc: this.reviewDoc,
+      diffRowsByPath,
+    });
+
+    let activeEntry =
+      detailEntries.find((e) => e.key === this.detailSelectedKey) ?? detailEntries[0] ?? null;
+    if (isDetail && activeEntry && this.detailSelectedKey !== activeEntry.key) {
+      this.detailSelectedKey = activeEntry.key;
+      this.detailFocusedRowIdx = 0;
+    }
+    const activeDiffEntry = activeEntry ? this.detailDiffCache.get(activeEntry.filePath) : null;
+    if (isDetail && activeEntry && !activeDiffEntry && !checking()) {
+      const targetPath = activeEntry.filePath;
+      const ctxKey = this.contextKey;
+      cx.spawn(async (cx) => {
+        await this.loadFullDiff(targetPath, ctxKey, { fullFile: true });
+        const loaded = this.detailDiffCache.get(targetPath);
+        if (loaded?.rows?.length) {
+          const hunks = findHunkIndices(loaded.rows);
+          if (hunks.length > 0 && this.detailFocusedRowIdx === 0) {
+            this.detailFocusedRowIdx = hunks[0];
+            this.scrollDetailRowToTop(hunks[0], loaded.rows.length);
+          }
+        }
+        cx.notify();
+      });
+    }
+    const activeRows =
+      activeDiffEntry && !activeDiffEntry.loading && !activeDiffEntry.error
+        ? activeDiffEntry.rows
+        : [];
+    const activeFileCommentKey = activeEntry ? `detail-file-cmt::${activeEntry.key}` : "";
+
     const counts = computeFooterCounts(
       this.files,
       this.reviewDoc.topics,
@@ -3038,15 +4601,143 @@ export default class GitReviewView extends View {
           }
           return;
         }
-        if (
-          !this.searchFocused &&
-          !this.composerFocused &&
-          !e.modifiers?.control &&
-          !e.modifiers?.alt &&
-          !e.modifiers?.platform &&
-          e.key === "c" &&
-          hasDirtyFiles
-        ) {
+        if (this.searchFocused || this.composerFocused) return;
+        if (e.modifiers?.control || e.modifiers?.alt || e.modifiers?.platform) return;
+
+        const key = String(e.key || "");
+        const shift = Boolean(e.modifiers?.shift);
+
+        if (key === "d") {
+          this.toggleDetailMode(loc, cx);
+          cx.stop_propagation();
+          return;
+        }
+
+        if (isDetail) {
+          if (key === "h" || key === "left") {
+            if (this.detailFocusPane !== "FILES") {
+              this.detailFocusPane = "FILES";
+              cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "l" || key === "right" || (key === "enter" && this.detailFocusPane === "FILES")) {
+            if (this.detailFocusPane !== "DIFF") {
+              this.detailFocusPane = "DIFF";
+              cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "J" || (key === "j" && shift)) {
+            this.detailFocusPane = "DIFF";
+            this.stepDetailLine(1, activeRows, cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "K" || (key === "k" && shift)) {
+            this.detailFocusPane = "DIFF";
+            this.stepDetailLine(-1, activeRows, cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "j" || key === "down") {
+            if (this.detailFocusPane === "FILES") {
+              this.stepDetailFile(1, detailEntries, cx);
+            } else {
+              this.stepDetailHunk(1, activeRows, cx);
+            }
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "k" || key === "up") {
+            if (this.detailFocusPane === "FILES") {
+              this.stepDetailFile(-1, detailEntries, cx);
+            } else {
+              this.stepDetailHunk(-1, activeRows, cx);
+            }
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "n") {
+            this.stepDetailFile(1, detailEntries, cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "p") {
+            this.stepDetailFile(-1, detailEntries, cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "]") {
+            this.detailFocusPane = "DIFF";
+            this.stepDetailHunk(1, activeRows, cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "[") {
+            this.detailFocusPane = "DIFF";
+            this.stepDetailHunk(-1, activeRows, cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (activeEntry && (key === "v" || key === "V")) {
+            this.toggleFileReviewed(activeEntry.gitFile, cx, {
+              advanceToNextUnreviewed: shift || key === "V",
+              detailEntries,
+            });
+            cx.stop_propagation();
+            return;
+          }
+          if (activeEntry && key === "s") {
+            this.toggleStageFile(activeEntry.gitFile, cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (activeEntry && key === "o") {
+            const targetLine = resolveTargetLineForRow(activeRows, this.detailFocusedRowIdx);
+            this.openInFloatingNvim(
+              activeEntry.filePath,
+              targetLine,
+              {
+                topicTitle: activeEntry.topicTitle,
+                fileSummary: activeEntry.summary,
+              },
+              cx,
+            );
+            cx.stop_propagation();
+            return;
+          }
+          if (activeEntry && key === "c" && !shift) {
+            const row = activeRows[this.detailFocusedRowIdx];
+            const targetLine = resolveTargetLineForRow(activeRows, this.detailFocusedRowIdx);
+            const targetKey =
+              row?.kind === "@"
+                ? `detail-hunk::${activeEntry.key}::${this.detailFocusedRowIdx}`
+                : row
+                  ? `detail-line::${activeEntry.key}::${this.detailFocusedRowIdx}`
+                  : activeFileCommentKey;
+            this.openComposer(
+              {
+                key: targetKey,
+                topicId: activeEntry.topicId,
+                filePath: activeEntry.filePath,
+                lineNumber: targetLine,
+                lineRange: targetLine ? `L${targetLine}` : activeEntry.lineRange || "",
+                codeExcerpt: row?.text || "",
+              },
+              cx,
+            );
+            cx.stop_propagation();
+            return;
+          }
+          if ((key === "C" || (key === "c" && shift)) && hasDirtyFiles) {
+            this.openCommitModal();
+            cx.stop_propagation();
+            return;
+          }
+        } else if (key === "c" && hasDirtyFiles) {
           this.openCommitModal();
           cx.stop_propagation();
         }
@@ -3102,6 +4793,34 @@ export default class GitReviewView extends View {
                     .child(icon("git-branch", 10))
                     .child(div().max_w(88).truncate().child(this.branch)),
                 ),
+              )
+              .when(reviewStats.total > 0, (el) =>
+                el.child(
+                  h_flex()
+                    .px(5)
+                    .py(1)
+                    .gap(3)
+                    .flex_none()
+                    .items_center()
+                    .rounded(4)
+                    .bg(
+                      reviewStats.reviewed === reviewStats.total
+                        ? withAlpha(p.green, "22")
+                        : withAlpha(p.surface0, "cc"),
+                    )
+                    .border_1()
+                    .border_color(
+                      reviewStats.reviewed === reviewStats.total
+                        ? withAlpha(p.green, "55")
+                        : p.border,
+                    )
+                    .text_size(9.5)
+                    .text_color(
+                      reviewStats.reviewed === reviewStats.total ? p.green : p.subtext,
+                    )
+                    .child(icon("check", 9))
+                    .child(`${reviewStats.reviewed}/${reviewStats.total}`),
+                ),
               ),
           )
           .child(
@@ -3109,6 +4828,27 @@ export default class GitReviewView extends View {
               .flex_none()
               .gap(3)
               .items_center()
+              .child(
+                h_flex()
+                  .id("hdr-detail-toggle")
+                  .h(22)
+                  .px(6)
+                  .gap(4)
+                  .items_center()
+                  .rounded(5)
+                  .border_1()
+                  .border_color(isDetail ? withAlpha(p.teal, "66") : p.border)
+                  .bg(isDetail ? withAlpha(p.teal, "22") : p.surface0)
+                  .text_size(10)
+                  .font_semibold()
+                  .text_color(isDetail ? p.teal : p.subtext)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(isDetail ? withAlpha(p.teal, "34") : p.hover).text_color(p.text))
+                  .on_mouse_down("left", stop)
+                  .on_click((_e, cx) => this.toggleDetailMode(loc, cx))
+                  .child(icon("columns-2", 10))
+                  .child(isDetail ? (isZoomed ? "Detail (Zoom)" : "Detail") : "Compact"),
+              )
               .child(
                 h_flex()
                   .id("hdr-add-topic")
@@ -3259,6 +4999,12 @@ export default class GitReviewView extends View {
               .font_family(mono)
               .text_size(10)
               .child(filterPill("ALL", "All"))
+              .child(
+                filterPill(
+                  "UNREVIEWED",
+                  `Unreviewed${reviewStats.total - reviewStats.reviewed > 0 ? ` (${reviewStats.total - reviewStats.reviewed})` : ""}`,
+                ),
+              )
               .child(filterPill("STAGED", "Staged"))
               .child(filterPill("UNSTAGED", "Unstaged"))
               .child(
@@ -3297,62 +5043,80 @@ export default class GitReviewView extends View {
             ),
         ),
       )
-      // 3. SCROLLABLE INLINE TOPIC ACCORDION / BY-FILE LIST
-      .child(
-        div()
-          .flex_1()
-          .min_h(0)
-          .relative()
-          .bg(p.base)
-          .child(
-            v_flex()
-              .id("git-review-list")
-              .track_scroll(this.listScroll)
-              .absolute()
-              .inset_0()
-              .overflow_y_scroll()
-              .p(6)
-              .gap(5)
-              .when(this.viewMode === "TOPIC", (el) =>
-                el.children(
-                  topicGroups.map((group, idx) =>
-                    this.renderTopicGroupCard(group, idx, p, mono, nowMs),
+      // 3. MAIN REVIEW BODY: 2-PANE DETAIL WORKSPACE OR COMPACT ACCORDION
+      .when(isDetail, (el) =>
+        el.child(
+          this.renderDetailWorkspace({
+            topicGroups,
+            detailEntries,
+            activeEntry,
+            activeRows,
+            activeDiffEntry,
+            diffRowsByPath,
+            p,
+            mono,
+            nowMs,
+            cx,
+          }),
+        ),
+      )
+      .when(!isDetail, (el) =>
+        el.child(
+          div()
+            .flex_1()
+            .min_h(0)
+            .relative()
+            .bg(p.base)
+            .child(
+              v_flex()
+                .id("git-review-list")
+                .track_scroll(this.listScroll)
+                .absolute()
+                .inset_0()
+                .overflow_y_scroll()
+                .p(6)
+                .gap(5)
+                .when(this.viewMode === "TOPIC", (list) =>
+                  list.children(
+                    topicGroups.map((group, idx) =>
+                      this.renderTopicGroupCard(group, idx, p, mono, nowMs),
+                    ),
                   ),
+                )
+                .when(this.viewMode === "FILE", (list) =>
+                  list.children(visibleFiles.map((f) => this.renderByFileRow(f, p, mono, nowMs))),
+                )
+                .when(
+                  (this.viewMode === "TOPIC" && topicGroups.length === 0) ||
+                    (this.viewMode === "FILE" && visibleFiles.length === 0),
+                  (list) =>
+                    list.child(
+                      v_flex()
+                        .w_full()
+                        .py(28)
+                        .px(12)
+                        .gap(6)
+                        .items_center()
+                        .justify_center()
+                        .font_family(mono)
+                        .text_size(11)
+                        .text_color(p.dim)
+                        .child(
+                          this.error
+                            ? this.error
+                            : this.loading && !this.root
+                              ? "Loading repository review state…"
+                              : !this.root
+                                ? "No active Git workspace."
+                                : this.files.length > 0
+                                  ? "No changes match the active filter."
+                                  : "Working tree clean — ready for next task.",
+                        ),
+                    ),
                 ),
-              )
-              .when(this.viewMode === "FILE", (el) =>
-                el.children(visibleFiles.map((f) => this.renderByFileRow(f, p, mono, nowMs))),
-              )
-              .when(
-                (this.viewMode === "TOPIC" && topicGroups.length === 0) ||
-                  (this.viewMode === "FILE" && visibleFiles.length === 0),
-                (el) =>
-                  el.child(
-                    v_flex()
-                      .w_full()
-                      .py(28)
-                      .px(12)
-                      .gap(6)
-                      .items_center()
-                      .justify_center()
-                      .font_family(mono)
-                      .text_size(11)
-                      .text_color(p.dim)
-                      .child(
-                        this.error
-                          ? this.error
-                          : this.loading && !this.root
-                            ? "Loading repository review state…"
-                            : !this.root
-                              ? "No active Git workspace."
-                              : this.files.length > 0
-                                ? "No changes match the active filter."
-                                : "Working tree clean — ready for next task.",
-                      ),
-                  ),
-              ),
-          )
-          .child(Scrollbar.vertical("git-review-list").absolute().inset_0()),
+            )
+            .child(Scrollbar.vertical("git-review-list").absolute().inset_0()),
+        ),
       )
       // 4. STICKY REVIEW DISPATCH BAR (when draft/open/addressed threads exist)
       .when(Boolean(dispatchBar), (el) => el.child(dispatchBar))
@@ -3420,6 +5184,7 @@ export default class GitReviewView extends View {
     if (this.role === "runner") return div();
     if (this.role === "add-topic") return this.renderAddTopicDialog();
     if (this.role === "commit") return this.renderCommitDialog();
+    if (this.role === "nvim-bar") return this.renderNvimBar();
     return this.renderPane(cx);
   }
 }

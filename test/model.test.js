@@ -3,16 +3,24 @@ import test from "node:test";
 import {
   UNATTRIBUTED_TOPIC_ID,
   addCommentToDocument,
+  annotateFullFileHunks,
+  buildDetailFileList,
   buildFullFileDiffLines,
   buildGitCommitCommands,
   buildTopicGroups,
+  computeDiffContentHash,
+  computeFileStatSignature,
   countActiveReviewThreads,
+  countReviewedFiles,
   deriveCommitSuggestion,
   deriveOverviewInfo,
   extractDiffHunkInfo,
   filterFilesForReview,
+  findHunkIndices,
+  findHunkSpans,
   formatRelativeTime,
   formatReviewDispatchPrompt,
+  isFileReviewed,
   mergeStatusAndStats,
   normalizeRepoPath,
   parseDiffLines,
@@ -21,11 +29,15 @@ import {
   planPaneToggle,
   promoteDraftThreadsToOpen,
   pruneCleanStateInDocument,
+  resolveDetailMode,
+  resolveTargetLineForRow,
   resolveWorkspaceLocation,
+  setFileReviewedInDocument,
   setThreadStatusInDocument,
   stageAllCommandArgs,
   stageCommandArgs,
   stagePathsCommandArgs,
+  stepHunkIndex,
   upsertTopicsInDocument,
   withAlpha,
 } from "../mods/review/model.js";
@@ -431,4 +443,165 @@ test("pruneCleanStateInDocument preserves summary on single-file revert and rese
   });
   assert.equal(afterClean.doc.headSha, null);
   assert.equal(afterClean.doc.topics.length, 0);
+});
+
+test("reviewedFiles persist in herdr-review.json, auto-unmark on edit, and prune on clean/commit", () => {
+  const fileA = {
+    path: "src/a.ts",
+    xy: " M",
+    stagedAdd: 0,
+    stagedDel: 0,
+    unstagedAdd: 2,
+    unstagedDel: 1,
+    additions: 2,
+    deletions: 1,
+    hasStaged: false,
+    hasUnstaged: true,
+    staged: false,
+    binary: false,
+  };
+  const fileB = {
+    path: "src/b.ts",
+    xy: " M",
+    stagedAdd: 0,
+    stagedDel: 0,
+    unstagedAdd: 5,
+    unstagedDel: 0,
+    additions: 5,
+    deletions: 0,
+    hasStaged: false,
+    hasUnstaged: true,
+    staged: false,
+    binary: false,
+  };
+
+  const rowsA = parseDiffLines(["@@ -10,2 +10,3 @@", " const x = 1;", "-const y = 2;", "+const y = 3;", "+const z = 4;"]);
+  const rowsAEditedSameCounts = parseDiffLines([
+    "@@ -10,2 +10,3 @@",
+    " const x = 1;",
+    "-const y = 2;",
+    "+const y = 999;",
+    "+const z = 4;",
+  ]);
+
+  const initial = upsertTopicsInDocument("", {
+    headSha: "sha-1",
+    topics: [{ id: "tpc-1", title: "Core", files: [{ filePath: "src/a.ts" }, { filePath: "src/b.ts" }] }],
+  });
+
+  const marked = setFileReviewedInDocument(initial.text, "src/a.ts", true, {
+    statSig: computeFileStatSignature(fileA),
+    diffHash: computeDiffContentHash(rowsA),
+    nowIso: "2026-11-20T18:00:00.000Z",
+  });
+
+  assert.equal(isFileReviewed(marked.doc, fileA, rowsA), true);
+  assert.equal(isFileReviewed(marked.doc, fileB, null), false);
+  assert.deepEqual(countReviewedFiles(marked.doc, [fileA, fileB], new Map([["src/a.ts", rowsA]])), {
+    reviewed: 1,
+    total: 2,
+  });
+
+  // Auto-unmarks if stat signature changes (e.g. agent adds another line)
+  const fileAMoreLines = { ...fileA, unstagedAdd: 3, additions: 3 };
+  assert.equal(isFileReviewed(marked.doc, fileAMoreLines, rowsA), false);
+
+  // Auto-unmarks even if line counts stay identical when diff content changes
+  assert.equal(isFileReviewed(marked.doc, fileA, rowsAEditedSameCounts), false);
+
+  // UNREVIEWED filter hides reviewed files
+  const unrevFiles = filterFilesForReview([fileA, fileB], marked.doc.topics, [], {
+    filter: "UNREVIEWED",
+    reviewDoc: marked.doc,
+    diffRowsByPath: new Map([["src/a.ts", rowsA]]),
+  });
+  assert.deepEqual(
+    unrevFiles.map((f) => f.path),
+    ["src/b.ts"],
+  );
+
+  // Pruning drops reviewed entry when HEAD advances
+  const afterCommit = pruneCleanStateInDocument(marked.text, new Set(["src/a.ts"]), { headSha: "sha-2" });
+  assert.equal(isFileReviewed(afterCommit.doc, fileA, rowsA), false);
+});
+
+test("Detail Mode helpers: resolveDetailMode, buildDetailFileList, hunk stepping, and target line resolution", () => {
+  assert.equal(resolveDetailMode({ manualOverride: null, isZoomed: false }), false);
+  assert.equal(resolveDetailMode({ manualOverride: null, isZoomed: true }), true);
+  assert.equal(resolveDetailMode({ manualOverride: "DETAIL", isZoomed: false }), true);
+  assert.equal(resolveDetailMode({ manualOverride: "COMPACT", isZoomed: true }), false);
+
+  const files = [
+    { path: "src/a.ts", name: "a.ts", dir: "src/", xy: " M", additions: 1, deletions: 0, hasStaged: false, hasUnstaged: true, staged: false },
+    { path: "src/b.ts", name: "b.ts", dir: "src/", xy: " M", additions: 2, deletions: 1, hasStaged: false, hasUnstaged: true, staged: false },
+  ];
+  const topics = [
+    {
+      id: "tpc-1",
+      title: "Refactor",
+      rationale: "Cleaner flow",
+      files: [{ filePath: "src/a.ts", summary: "Updated handler" }],
+    },
+  ];
+  const groups = buildTopicGroups(files, topics, []);
+  const topicEntries = buildDetailFileList({ topicGroups: groups, visibleFiles: files, topics, threads: [], viewMode: "TOPIC" });
+  assert.equal(topicEntries.length, 2);
+  assert.equal(topicEntries[0].filePath, "src/a.ts");
+  assert.equal(topicEntries[0].summary, "Updated handler");
+  assert.equal(topicEntries[1].filePath, "src/b.ts");
+  assert.equal(topicEntries[1].isUnattributed, true);
+
+  const fileEntries = buildDetailFileList({ topicGroups: groups, visibleFiles: files, topics, threads: [], viewMode: "FILE" });
+  assert.equal(fileEntries[0].topicTitle, "Refactor");
+  assert.equal(fileEntries[0].summary, "Updated handler");
+
+  const rows = parseDiffLines([
+    "@@ -10,2 +10,3 @@ function first()",
+    " line10",
+    "+line11",
+    "@@ -50,1 +51,2 @@ function second()",
+    " line51",
+    "+line52",
+  ]);
+  const hunks = findHunkIndices(rows);
+  assert.deepEqual(hunks, [0, 3]);
+  assert.equal(stepHunkIndex(hunks, 0, 1), 3);
+  assert.equal(stepHunkIndex(hunks, 3, 1), 0);
+  assert.equal(stepHunkIndex(hunks, 0, -1), 3);
+  assert.equal(resolveTargetLineForRow(rows, 0), 10);
+  assert.equal(resolveTargetLineForRow(rows, 2), 11);
+  assert.equal(resolveTargetLineForRow(rows, 3), 51);
+
+  // Full-file (-U99999) single-header diff splits into contiguous change block spans
+  const fullFileRows = parseDiffLines([
+    "@@ -1,10 +1,12 @@",
+    " ctx1",
+    " ctx2",
+    "+add1",
+    "+add2",
+    " ctx3",
+    " ctx4",
+    " ctx5",
+    " ctx6",
+    "-del1",
+    "+rep1",
+    " ctx7",
+  ]);
+  const fullSpans = findHunkSpans(fullFileRows);
+  assert.deepEqual(fullSpans, [
+    { start: 3, end: 5 },
+    { start: 9, end: 11 },
+  ]);
+  assert.deepEqual(findHunkIndices(fullFileRows), [3, 9]);
+
+  // annotateFullFileHunks injects per-hunk @@ headers inside the full file and frames each hunk span
+  const annotated = annotateFullFileHunks(fullFileRows);
+  const annotatedSpans = findHunkSpans(annotated);
+  assert.equal(annotatedSpans.length, 2);
+  assert.equal(annotated[annotatedSpans[0].start].kind, "@");
+  assert.match(annotated[annotatedSpans[0].start].text, /\+2 \/ -0/);
+  assert.equal(annotatedSpans[0].end - annotatedSpans[0].start, 3); // header + 2 added lines
+  assert.equal(annotated[annotatedSpans[1].start].kind, "@");
+  assert.match(annotated[annotatedSpans[1].start].text, /\+1 \/ -1/);
+  assert.equal(annotatedSpans[1].end - annotatedSpans[1].start, 3); // header + del + add
 });
