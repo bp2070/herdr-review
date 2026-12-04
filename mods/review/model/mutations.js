@@ -1,4 +1,5 @@
 // Pure ReviewDocument object mutators and JSON-string boundary wrappers.
+import { UNATTRIBUTED_TOPIC_ID } from "./constants.js";
 import {
   VALID_THREAD_STATUSES,
   normalizeHeadSha,
@@ -96,9 +97,12 @@ export function upsertTopicsInDocument(docText, options = {}) {
 export function removeTopic(doc, topicId) {
   const current = normalizeReviewDocument(doc);
   const nextTopics = current.topics.filter((t) => t.id !== topicId);
+  const nextThreads = current.threads.map((t) =>
+    t.topicId === topicId && t.filePath ? { ...t, topicId: undefined } : t,
+  );
   return {
     removed: current.topics.length - nextTopics.length,
-    doc: { ...current, topics: nextTopics },
+    doc: { ...current, topics: nextTopics, threads: nextThreads },
   };
 }
 
@@ -267,17 +271,18 @@ export function pruneCleanState(
     }
   }
 
+  const incomingHeadSha = headSha !== undefined ? normalizeHeadSha(headSha) : null;
+  const headChanged = Boolean(incomingHeadSha && current.headSha && incomingHeadSha !== current.headSha);
+
   const survivingTopicIds = new Set(topics.map((t) => t.id));
   const threads = current.threads.filter((t) => {
     if (keep.size === 0) return false;
     if (t.status === "resolved" && dropResolvedThreads) return false;
+    if (headChanged && t.status === "addressed") return false;
     if (t.filePath && !keep.has(t.filePath)) return false;
-    if (!t.filePath && t.topicId && !survivingTopicIds.has(t.topicId)) return false;
+    if (t.topicId && t.topicId !== UNATTRIBUTED_TOPIC_ID && !survivingTopicIds.has(t.topicId)) return false;
     return true;
   });
-
-  const incomingHeadSha = headSha !== undefined ? normalizeHeadSha(headSha) : null;
-  const headChanged = Boolean(incomingHeadSha && current.headSha && incomingHeadSha !== current.headSha);
 
   const clearSummary =
     resetSummary ||
@@ -328,7 +333,7 @@ export function hasStaleReviewState(doc, dirtyPathsSet, headSha = undefined) {
     doc.threads.some(
       (t) =>
         (t.filePath && !keep.has(t.filePath)) ||
-        (!t.filePath && t.topicId && !activeTopicIds.has(t.topicId)),
+        (t.topicId && t.topicId !== UNATTRIBUTED_TOPIC_ID && !activeTopicIds.has(t.topicId)),
     )
   ) {
     return true;

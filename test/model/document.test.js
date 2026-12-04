@@ -8,6 +8,7 @@ import {
   deriveOverviewInfo,
   emptyReviewDocument,
   formatReviewDispatchPrompt,
+  hasStaleReviewState,
   promoteDraftThreads,
   promoteDraftThreadsToOpen,
   pruneCleanState,
@@ -237,4 +238,25 @@ test("pruneCleanState drops addressed/open threads on committed files so they do
   // Clean working tree drops all remaining threads
   const clean = pruneCleanState(partial.doc, new Set());
   assert.equal(clean.doc.threads.length, 0);
+
+  // Orphaned-topic threads (e.g. old topic committed/replaced while file is dirty again) are detected & dropped
+  const orphanDoc = upsertTopics(withReply.doc, {
+    headSha: "sha-1",
+    topics: [{ id: "tpc-new", title: "New work", files: [{ filePath: "src/a.ts" }] }],
+  }).doc;
+  assert.equal(hasStaleReviewState(orphanDoc, new Set(["src/a.ts"]), "sha-1"), true);
+  const prunedOrphan = pruneCleanState(orphanDoc, new Set(["src/a.ts"]), { headSha: "sha-1" });
+  assert.equal(prunedOrphan.doc.threads.length, 0);
+
+  // HEAD advancing drops addressed threads even if the same file is dirty again
+  const addressedAfterHead = addComment(
+    upsertTopics(emptyReviewDocument(), {
+      headSha: "sha-1",
+      topics: [{ id: "tpc-same", title: "Same", files: [{ filePath: "src/a.ts" }] }],
+    }).doc,
+    { topicId: "tpc-same", filePath: "src/a.ts", author: "pi", role: "agent", body: "Done", status: "addressed" },
+    { createId: () => "t-addr" },
+  ).doc;
+  const afterHeadMove = pruneCleanState(addressedAfterHead, new Set(["src/a.ts"]), { headSha: "sha-2" });
+  assert.equal(afterHeadMove.doc.threads.length, 0);
 });
