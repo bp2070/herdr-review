@@ -189,3 +189,52 @@ test("pruneCleanStateInDocument preserves summary on single-file revert and rese
   assert.equal(afterClean.doc.headSha, null);
   assert.equal(afterClean.doc.topics.length, 0);
 });
+
+test("pruneCleanState drops addressed/open threads on committed files so they do not resurrect on later edits", () => {
+  const withComment = addComment(
+    emptyReviewDocument(),
+    {
+      topicId: "tpc-1",
+      filePath: "src/a.ts",
+      lineNumber: 5,
+      author: "you",
+      role: "user",
+      body: "Fix edge case",
+    },
+    { nowIso: "2026-11-20T16:00:00.000Z", createId: () => "t-old" },
+  );
+  const withReply = addComment(
+    withComment.doc,
+    {
+      threadId: "t-old",
+      author: "pi",
+      role: "agent",
+      body: "Fixed edge case.",
+      status: "addressed",
+    },
+    { nowIso: "2026-11-20T16:01:00.000Z" },
+  );
+  const withDirtyOther = addComment(
+    withReply.doc,
+    {
+      filePath: "src/b.ts",
+      lineNumber: 1,
+      author: "you",
+      role: "user",
+      body: "Still in progress",
+      status: "open",
+    },
+    { nowIso: "2026-11-20T16:02:00.000Z", createId: () => "t-live" },
+  );
+
+  // Committing src/a.ts while src/b.ts stays dirty drops t-old and keeps t-live
+  const partial = pruneCleanState(withDirtyOther.doc, new Set(["src/b.ts"]));
+  assert.deepEqual(
+    partial.doc.threads.map((t) => t.id),
+    ["t-live"],
+  );
+
+  // Clean working tree drops all remaining threads
+  const clean = pruneCleanState(partial.doc, new Set());
+  assert.equal(clean.doc.threads.length, 0);
+});

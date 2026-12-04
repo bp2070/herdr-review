@@ -6,6 +6,7 @@ import {
   addCommentToDocument,
   emptyReviewDocument,
   deleteThreadFromDocument,
+  hasStaleReviewState,
   parseReviewDocument,
   pruneCleanState,
   pruneCleanStateInDocument,
@@ -84,21 +85,7 @@ function pruneDocument(raw, dirtyPaths, headSha) {
 }
 
 function isReviewDocStale(doc, dirtyPaths, headSha) {
-  if (!dirtyPaths) return false;
-  const headChanged = Boolean(headSha && doc.headSha && headSha !== doc.headSha);
-  const hasCleanTopicFiles = doc.topics.some((topic) =>
-    topic.files.some((file) => !dirtyPaths.has(file.filePath)),
-  );
-  const hasStaleEmptyState =
-    dirtyPaths.size === 0 &&
-    Boolean(
-      doc.headSha ||
-        doc.overview ||
-        doc.suggestedCommit ||
-        doc.topics.length ||
-        doc.threads.some((thread) => thread.status === "resolved"),
-    );
-  return headChanged || hasCleanTopicFiles || hasStaleEmptyState;
+  return hasStaleReviewState(doc, dirtyPaths, headSha);
 }
 
 export async function readReviewState({ cwd = process.cwd() } = {}) {

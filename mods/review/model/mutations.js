@@ -267,9 +267,12 @@ export function pruneCleanState(
     }
   }
 
+  const survivingTopicIds = new Set(topics.map((t) => t.id));
   const threads = current.threads.filter((t) => {
+    if (keep.size === 0) return false;
     if (t.status === "resolved" && dropResolvedThreads) return false;
-    if (t.filePath && !keep.has(t.filePath) && t.status === "resolved") return false;
+    if (t.filePath && !keep.has(t.filePath)) return false;
+    if (!t.filePath && t.topicId && !survivingTopicIds.has(t.topicId)) return false;
     return true;
   });
 
@@ -310,4 +313,31 @@ export function pruneCleanState(
 export function pruneCleanStateInDocument(docText, dirtyPathsSet, options = {}) {
   const res = pruneCleanState(parseReviewDocument(docText), dirtyPathsSet, options);
   return { ...res, text: serializeReviewDocument(res.doc) };
+}
+
+export function hasStaleReviewState(doc, dirtyPathsSet, headSha = undefined) {
+  if (!doc || !dirtyPathsSet) return false;
+  const keep = dirtyPathsSet instanceof Set ? dirtyPathsSet : new Set(dirtyPathsSet);
+  const incomingHeadSha = headSha !== undefined ? normalizeHeadSha(headSha) : null;
+  if (incomingHeadSha && doc.headSha && incomingHeadSha !== doc.headSha) return true;
+  if (doc.topics.some((t) => t.files.some((f) => !keep.has(f.filePath)))) return true;
+  const activeTopicIds = new Set(
+    doc.topics.filter((t) => t.files.some((f) => keep.has(f.filePath))).map((t) => t.id),
+  );
+  if (
+    doc.threads.some(
+      (t) =>
+        (t.filePath && !keep.has(t.filePath)) ||
+        (!t.filePath && t.topicId && !activeTopicIds.has(t.topicId)),
+    )
+  ) {
+    return true;
+  }
+  if (
+    keep.size === 0 &&
+    Boolean(doc.headSha || doc.overview || doc.suggestedCommit || doc.topics.length > 0 || doc.threads.length > 0)
+  ) {
+    return true;
+  }
+  return false;
 }

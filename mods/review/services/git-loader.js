@@ -9,6 +9,7 @@ import {
   buildUntrackedDiffLines,
   countLines,
   emptyReviewDocument,
+  hasStaleReviewState,
   joinPosixPath,
   locationKey,
   mergeStatusAndStats,
@@ -234,21 +235,10 @@ export function refreshPaneRepo(pane, cx, manual = false) {
         (pane.root === root && pane.headSha && headSha && pane.headSha !== headSha) ||
           (headSha && parsedDoc.headSha && parsedDoc.headSha !== headSha),
       );
-      const hasCleanTopicFiles = parsedDoc.topics.some((t) =>
-        t.files.some((f) => !dirtyPaths.has(f.filePath)),
-      );
-      const hasStaleEmptyState =
-        dirtyPaths.size === 0 &&
-        Boolean(
-          parsedDoc.headSha ||
-            parsedDoc.overview ||
-            parsedDoc.suggestedCommit ||
-            parsedDoc.topics.length > 0 ||
-            parsedDoc.threads.some((t) => t.status === "resolved"),
-        );
+      const isStale = headChanged || hasStaleReviewState(parsedDoc, dirtyPaths, headSha || undefined);
 
       let reviewDoc = parsedDoc;
-      if (reviewRaw !== null && (headChanged || hasCleanTopicFiles || hasStaleEmptyState)) {
+      if (reviewRaw !== null && isStale) {
         const pruned = pruneCleanStateInDocument(reviewRaw, dirtyPaths, {
           dropResolvedThreads: true,
           resetSummary: headChanged,

@@ -57,6 +57,7 @@ export {
   addCommentToDocument,
   deleteThread,
   deleteThreadFromDocument,
+  hasStaleReviewState,
   promoteDraftThreads,
   promoteDraftThreadsToOpen,
   pruneCleanState,
