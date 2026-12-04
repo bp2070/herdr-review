@@ -14,6 +14,7 @@ import {
 import { randomUUID } from "crypto";
 import {
   agents,
+  appHome,
   checking,
   closeOverlay,
   exec,
@@ -64,17 +65,20 @@ import {
   filterFilesForReview,
   findHunkIndices,
   findHunkSpans,
+  formatKeyLabel,
   formatRelativeTime,
   formatReviewDispatchPrompt,
   isFileReviewed,
   joinPosixPath,
   locationKey,
+  matchesKeyBinding,
   mergeStatusAndStats,
   normalizeRepoPath,
   parseDiffLines,
   parseNumstatZ,
   parsePorcelainStatusZ,
   parseReviewDocument,
+  parseReviewSettings,
   planPaneToggle,
   promoteDraftThreadsToOpen,
   pruneCleanStateInDocument,
@@ -1161,6 +1165,7 @@ export default class GitReviewView extends View {
     this.files = [];
     this.limited = false;
     this.reviewDoc = emptyReviewDocument();
+    this.keyMap = parseReviewSettings("").keys;
 
     this.viewMode = "TOPIC"; // "TOPIC" | "FILE"
     this.filter = "ALL"; // "ALL" | "UNREVIEWED" | "STAGED" | "UNSTAGED" | "OPEN"
@@ -1268,7 +1273,23 @@ export default class GitReviewView extends View {
     });
 
     cx.timer.every(10000, (cx) => this.refresh(cx));
+    this.loadReviewSettings(cx);
     this.refresh(cx);
+  }
+
+  loadReviewSettings(cx) {
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      try {
+        const raw = await readTextFile(`${appHome()}/review.json`).catch(() => null);
+        const parsed = parseReviewSettings(raw ?? "");
+        this.keyMap = parsed.keys;
+        if (parsed.error) this.actionError = parsed.error;
+        cx.notify();
+      } catch {
+        // Keep defaults
+      }
+    });
   }
 
   async close() {
@@ -1346,6 +1367,7 @@ export default class GitReviewView extends View {
 
   refresh(cx, manual = false) {
     if (checking()) return;
+    this.loadReviewSettings(cx);
     if (this.loading || this.mutating) {
       this.pendingRefresh = true;
       return;
@@ -4022,7 +4044,7 @@ export default class GitReviewView extends View {
                               .hover((s) => s.text_color(p.text))
                               .on_mouse_down("left", stop)
                               .on_click((_e, cx) => this.stepDetailHunk(-1, activeRows, cx))
-                              .child("["),
+                              .child(formatKeyLabel(this.keyMap.prevHunk) || "["),
                           )
                           .child(
                             div()
@@ -4039,7 +4061,7 @@ export default class GitReviewView extends View {
                               .hover((s) => s.text_color(p.text))
                               .on_mouse_down("left", stop)
                               .on_click((_e, cx) => this.stepDetailHunk(1, activeRows, cx))
-                              .child("]"),
+                              .child(formatKeyLabel(this.keyMap.nextHunk) || "]"),
                           ),
                       ),
                     )
@@ -4063,7 +4085,7 @@ export default class GitReviewView extends View {
                             .hover((s) => s.text_color(p.text))
                             .on_mouse_down("left", stop)
                             .on_click((_e, cx) => this.stepDetailFile(-1, detailEntries, cx))
-                            .child("p"),
+                            .child(formatKeyLabel(this.keyMap.prevFile) || "p"),
                         )
                         .child(
                           div()
@@ -4080,7 +4102,7 @@ export default class GitReviewView extends View {
                             .hover((s) => s.text_color(p.text))
                             .on_mouse_down("left", stop)
                             .on_click((_e, cx) => this.stepDetailFile(1, detailEntries, cx))
-                            .child("n"),
+                            .child(formatKeyLabel(this.keyMap.nextFile) || "n"),
                         ),
                     )
                     // Open in floating Neovim
@@ -4372,34 +4394,63 @@ export default class GitReviewView extends View {
               ),
           ),
         )
-        // Keybinding hint bar
+        // Dynamic Keybinding Hint Bar (reflects ~/.config/herdr-app/review.json)
         .child(
-          h_flex()
-            .h(20)
-            .flex_none()
-            .px(10)
-            .gap(10)
-            .items_center()
-            .bg(withAlpha(p.surface0, "66"))
-            .border_t(1)
-            .border_color(p.border)
-            .font_family(mono)
-            .text_size(9)
-            .text_color(p.dim)
-            .child(
-              div()
-                .font_semibold()
-                .text_color(p.mauve)
-                .child(filesPaneActive ? "[Files]" : "[Diff]"),
-            )
-            .child("h/l pane")
-            .child(filesPaneActive ? "j/k file" : "j/k hunk · J/K line")
-            .child("v reviewed (V next)")
-            .child("space stage")
-            .child("d discard")
-            .child("c comment")
-            .child("o edit")
-            .child("D compact"),
+          (() => {
+            const km = this.keyMap;
+            const pair = (a, b) => {
+              const la = formatKeyLabel(a);
+              const lb = formatKeyLabel(b);
+              if (la && lb) return `${la}/${lb}`;
+              return la || lb || "";
+            };
+            const hints = [];
+            const panePair = pair(km.focusFiles, km.focusDiff);
+            if (panePair) hints.push(`${panePair} pane`);
+            const navPair = pair(km.down, km.up);
+            if (filesPaneActive) {
+              if (navPair) hints.push(`${navPair} file`);
+            } else {
+              const linePair = pair(km.lineDown, km.lineUp);
+              const diffNav = [navPair ? `${navPair} hunk` : "", linePair ? `${linePair} line` : ""]
+                .filter(Boolean)
+                .join(" · ");
+              if (diffNav) hints.push(diffNav);
+            }
+            const revLbl = formatKeyLabel(km.reviewed);
+            const revNextLbl = formatKeyLabel(km.reviewedNext);
+            if (revLbl) hints.push(revNextLbl ? `${revLbl} reviewed (${revNextLbl} next)` : `${revLbl} reviewed`);
+            const stageLbl = formatKeyLabel(km.stage);
+            if (stageLbl) hints.push(`${stageLbl} stage`);
+            const discardLbl = formatKeyLabel(km.discard);
+            if (discardLbl) hints.push(`${discardLbl} discard`);
+            const cmtLbl = formatKeyLabel(km.comment);
+            if (cmtLbl) hints.push(`${cmtLbl} comment`);
+            const editLbl = formatKeyLabel(km.edit);
+            if (editLbl) hints.push(`${editLbl} edit`);
+            const toggleLbl = formatKeyLabel(km.toggleDetail);
+            if (toggleLbl) hints.push(`${toggleLbl} compact`);
+
+            return h_flex()
+              .h(20)
+              .flex_none()
+              .px(10)
+              .gap(10)
+              .items_center()
+              .bg(withAlpha(p.surface0, "66"))
+              .border_t(1)
+              .border_color(p.border)
+              .font_family(mono)
+              .text_size(9)
+              .text_color(p.dim)
+              .child(
+                div()
+                  .font_semibold()
+                  .text_color(p.mauve)
+                  .child(filesPaneActive ? "[Files]" : "[Diff]"),
+              )
+              .children(hints.map((h) => div().child(h)));
+          })(),
         );
     }
 
@@ -4702,18 +4753,27 @@ export default class GitReviewView extends View {
           return;
         }
         if (this.searchFocused || this.composerFocused) return;
-        if (e.modifiers?.control || e.modifiers?.alt || e.modifiers?.platform) return;
 
         const key = String(e.key || "");
-        const shift = Boolean(e.modifiers?.shift);
+        const km = this.keyMap;
 
         if (this.pendingDiscard) {
-          if (key === "y" || key === "Y" || key === "enter") {
+          if (
+            !e.modifiers?.control &&
+            !e.modifiers?.alt &&
+            !e.modifiers?.platform &&
+            (key === "y" || key === "Y" || key === "enter")
+          ) {
             this.confirmDiscard(cx);
             cx.stop_propagation();
             return;
           }
-          if (key === "n" || key === "N") {
+          if (
+            !e.modifiers?.control &&
+            !e.modifiers?.alt &&
+            !e.modifiers?.platform &&
+            (key === "n" || key === "N")
+          ) {
             this.pendingDiscard = null;
             cx.stop_propagation();
             cx.notify();
@@ -4722,14 +4782,14 @@ export default class GitReviewView extends View {
           return;
         }
 
-        if (key === "D" || (key === "d" && shift)) {
+        if (matchesKeyBinding(e, km.toggleDetail)) {
           this.toggleDetailMode(loc, cx);
           cx.stop_propagation();
           return;
         }
 
         if (isDetail) {
-          if (key === "h" || key === "left") {
+          if (matchesKeyBinding(e, km.focusFiles)) {
             if (this.detailFocusPane !== "FILES") {
               this.detailFocusPane = "FILES";
               cx.notify();
@@ -4737,7 +4797,10 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if (key === "l" || key === "right" || (key === "enter" && this.detailFocusPane === "FILES")) {
+          if (
+            matchesKeyBinding(e, km.focusDiff) ||
+            (this.detailFocusPane === "FILES" && matchesKeyBinding(e, km.toggleExpand))
+          ) {
             if (this.detailFocusPane !== "DIFF") {
               this.detailFocusPane = "DIFF";
               cx.notify();
@@ -4745,19 +4808,19 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if (key === "J" || (key === "j" && shift)) {
+          if (matchesKeyBinding(e, km.lineDown)) {
             this.detailFocusPane = "DIFF";
             this.stepDetailLine(1, activeRows, cx);
             cx.stop_propagation();
             return;
           }
-          if (key === "K" || (key === "k" && shift)) {
+          if (matchesKeyBinding(e, km.lineUp)) {
             this.detailFocusPane = "DIFF";
             this.stepDetailLine(-1, activeRows, cx);
             cx.stop_propagation();
             return;
           }
-          if (key === "j" || key === "down") {
+          if (matchesKeyBinding(e, km.down)) {
             if (this.detailFocusPane === "FILES") {
               this.stepDetailFile(1, detailEntries, cx);
             } else {
@@ -4766,7 +4829,7 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if (key === "k" || key === "up") {
+          if (matchesKeyBinding(e, km.up)) {
             if (this.detailFocusPane === "FILES") {
               this.stepDetailFile(-1, detailEntries, cx);
             } else {
@@ -4775,47 +4838,55 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if (key === "n") {
+          if (matchesKeyBinding(e, km.nextFile)) {
             this.stepDetailFile(1, detailEntries, cx);
             cx.stop_propagation();
             return;
           }
-          if (key === "p") {
+          if (matchesKeyBinding(e, km.prevFile)) {
             this.stepDetailFile(-1, detailEntries, cx);
             cx.stop_propagation();
             return;
           }
-          if (key === "]") {
+          if (matchesKeyBinding(e, km.nextHunk)) {
             this.detailFocusPane = "DIFF";
             this.stepDetailHunk(1, activeRows, cx);
             cx.stop_propagation();
             return;
           }
-          if (key === "[") {
+          if (matchesKeyBinding(e, km.prevHunk)) {
             this.detailFocusPane = "DIFF";
             this.stepDetailHunk(-1, activeRows, cx);
             cx.stop_propagation();
             return;
           }
-          if (activeEntry && (key === "v" || key === "V")) {
+          if (activeEntry && matchesKeyBinding(e, km.reviewedNext)) {
             this.toggleFileReviewed(activeEntry.gitFile, cx, {
-              advanceToNextUnreviewed: shift || key === "V",
+              advanceToNextUnreviewed: true,
               detailEntries,
             });
             cx.stop_propagation();
             return;
           }
-          if (activeEntry && (key === "s" || key === " " || key === "space")) {
+          if (activeEntry && matchesKeyBinding(e, km.reviewed)) {
+            this.toggleFileReviewed(activeEntry.gitFile, cx, {
+              advanceToNextUnreviewed: false,
+              detailEntries,
+            });
+            cx.stop_propagation();
+            return;
+          }
+          if (activeEntry && matchesKeyBinding(e, km.stage)) {
             this.toggleStageFile(activeEntry.gitFile, cx);
             cx.stop_propagation();
             return;
           }
-          if (activeEntry && key === "d" && !shift) {
+          if (activeEntry && matchesKeyBinding(e, km.discard)) {
             this.requestDiscard(activeEntry.filePath, [activeEntry.gitFile], cx);
             cx.stop_propagation();
             return;
           }
-          if (activeEntry && key === "o") {
+          if (activeEntry && matchesKeyBinding(e, km.edit)) {
             const targetLine = resolveTargetLineForRow(activeRows, this.detailFocusedRowIdx);
             this.openInFloatingNvim(
               activeEntry.filePath,
@@ -4829,7 +4900,7 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if (activeEntry && key === "c" && !shift) {
+          if (activeEntry && matchesKeyBinding(e, km.comment)) {
             const row = activeRows[this.detailFocusedRowIdx];
             const targetLine = resolveTargetLineForRow(activeRows, this.detailFocusedRowIdx);
             const targetKey =
@@ -4852,15 +4923,15 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if ((key === "C" || (key === "c" && shift)) && hasDirtyFiles) {
+          if (matchesKeyBinding(e, km.commitDetail) && hasDirtyFiles) {
             this.openCommitModal();
             cx.stop_propagation();
             return;
           }
         } else {
-          if (key === "j" || key === "down" || key === "k" || key === "up") {
+          if (matchesKeyBinding(e, km.down) || matchesKeyBinding(e, km.up)) {
             if (compactNavItems.length > 0) {
-              const delta = key === "j" || key === "down" ? 1 : -1;
+              const delta = matchesKeyBinding(e, km.down) ? 1 : -1;
               const curIdx = compactNavItems.findIndex((it) => it.key === this.compactSelectedKey);
               const nextIdx =
                 curIdx < 0
@@ -4891,7 +4962,7 @@ export default class GitReviewView extends View {
           }
           const activeCompact =
             compactNavItems.find((it) => it.key === this.compactSelectedKey) ?? null;
-          if (activeCompact && key === "enter") {
+          if (activeCompact && matchesKeyBinding(e, km.toggleExpand)) {
             if (activeCompact.kind === "topic") {
               this.toggleTopicExpand(activeCompact.topicId, cx);
             } else if (activeCompact.file) {
@@ -4905,7 +4976,7 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if (activeCompact && (key === "s" || key === " " || key === "space")) {
+          if (activeCompact && matchesKeyBinding(e, km.stage)) {
             if (activeCompact.kind === "topic") {
               this.toggleStageTopic(activeCompact.group, cx);
             } else if (activeCompact.file) {
@@ -4914,7 +4985,7 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if (activeCompact && key === "d" && !shift) {
+          if (activeCompact && matchesKeyBinding(e, km.discard)) {
             if (activeCompact.kind === "topic") {
               const count = activeCompact.group.gitFiles.length;
               this.requestDiscard(
@@ -4928,12 +4999,12 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if (activeCompact?.kind === "file" && activeCompact.file && key === "v") {
+          if (activeCompact?.kind === "file" && activeCompact.file && matchesKeyBinding(e, km.reviewed)) {
             this.toggleFileReviewed(activeCompact.file, cx);
             cx.stop_propagation();
             return;
           }
-          if (activeCompact?.kind === "file" && activeCompact.file && key === "o") {
+          if (activeCompact?.kind === "file" && activeCompact.file && matchesKeyBinding(e, km.edit)) {
             const loadedRows = diffRowsByPath.get(activeCompact.file.path) ?? null;
             const hunkLines = activeCompact.item ? extractDiffHunkInfo(activeCompact.item).lines : [];
             const firstLine = resolveTargetLineForRow(
@@ -4949,7 +5020,7 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if (key === "c" && hasDirtyFiles) {
+          if (matchesKeyBinding(e, km.commitCompact) && hasDirtyFiles) {
             this.openCommitModal();
             cx.stop_propagation();
           }
