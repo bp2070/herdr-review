@@ -5,8 +5,17 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { addReviewComment, readReviewState, updateReviewThreadStatus, upsertReviewTopics } from "../src/review-store.js";
-import { detectAgentName, runGitRead } from "../src/git-context.js";
+import {
+  addReviewComment,
+  deleteReviewThread,
+  pruneOrClearReviewState,
+  readReviewState,
+  removeReviewTopic,
+  replyToReviewThreads,
+  updateReviewThreadStatus,
+  upsertReviewTopics,
+} from "../src/review-store.js";
+import { detectAgentName, resolveTrackedGitTarget, runGitRead } from "../src/git-context.js";
 
 const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cliPath = path.join(repoDir, "bin", "herdr-review.mjs");
@@ -23,6 +32,17 @@ test("Git context prefixes read calls and applies consistent agent precedence", 
     assert.equal(detectAgentName(undefined, { fallback: "agent" }), "pi-parent");
     delete process.env.PI_AGENT_NAME;
     assert.equal(detectAgentName(undefined, { fallback: "agent" }), "herdr");
+    delete process.env.HERDR_AGENT;
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("PI_")) delete process.env[key];
+    }
+    process.env.PI_SESSION_ID = "sess-1";
+    assert.equal(detectAgentName(undefined, { fallback: "agent" }), "pi");
+    delete process.env.PI_SESSION_ID;
+    process.env.CLAUDECODE = "1";
+    assert.equal(detectAgentName(undefined, { fallback: "agent" }), "claude");
+    delete process.env.CLAUDECODE;
+    assert.equal(detectAgentName(undefined, { fallback: "agent" }), "agent");
     assert.throws(() => runGitRead(["status"], { cwd: path.join(os.tmpdir(), "not-a-repo") }));
   } finally {
     for (const key of Object.keys(process.env)) {
@@ -72,6 +92,67 @@ test("readReviewState auto-prunes state after committed files become clean", asy
     assert.equal(afterResolvedOnly.doc.threads.length, 0);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("store supports topic/thread deletion, batched multi-thread replies, full clear, and gitignore filtering", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "herdr-review-crud-"));
+  const repo = path.join(tmpRoot, "repo");
+  const outside = path.join(tmpRoot, "outside");
+  await fs.mkdir(repo, { recursive: true });
+  await fs.mkdir(outside, { recursive: true });
+
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+    await fs.writeFile(path.join(repo, ".gitignore"), "secret.env\n", "utf8");
+    await fs.writeFile(path.join(repo, "app.js"), "console.log(1);\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "init"], { cwd: repo });
+
+    await fs.writeFile(path.join(repo, "app.js"), "console.log(2);\n", "utf8");
+    await fs.writeFile(path.join(repo, "secret.env"), "TOKEN=1\n", "utf8");
+    await fs.writeFile(path.join(outside, "note.txt"), "hi\n", "utf8");
+
+    assert.equal(resolveTrackedGitTarget("app.js", repo)?.filePath, "app.js");
+    assert.equal(resolveTrackedGitTarget("secret.env", repo), null);
+    assert.equal(resolveTrackedGitTarget(".git/HEAD", repo), null);
+    assert.equal(resolveTrackedGitTarget(path.join(outside, "note.txt"), repo), null);
+
+    const saved = await upsertReviewTopics({
+      cwd: repo,
+      overview: "Initial",
+      topics: [{ id: "tpc-del", title: "Temp topic", files: [{ filePath: "app.js" }] }],
+    });
+    assert.equal(saved.doc.topics.length, 1);
+
+    const t1 = await addReviewComment({ cwd: repo, filePath: "app.js", body: "First", author: "you", role: "user" });
+    const t2 = await addReviewComment({ cwd: repo, filePath: "app.js", body: "Second", author: "you", role: "user" });
+    const batched = await replyToReviewThreads({
+      cwd: repo,
+      agentName: "pi",
+      replies: [
+        { threadId: t1.thread.id, body: "Done 1" },
+        { threadId: t2.thread.id, body: "Done 2", status: "resolved" },
+      ],
+    });
+    assert.deepEqual(batched.updatedIds, [t1.thread.id, t2.thread.id]);
+
+    const removedTopic = await removeReviewTopic({ cwd: repo, id: "tpc-del" });
+    assert.equal(removedTopic.removed, 1);
+    assert.equal(removedTopic.doc.topics.length, 0);
+
+    const removedThread = await deleteReviewThread({ cwd: repo, threadId: t1.thread.id });
+    assert.equal(removedThread.removed, 1);
+    assert.equal(removedThread.doc.threads.length, 1);
+
+    const cleared = await pruneOrClearReviewState({ cwd: repo, pruneClean: false });
+    assert.equal(cleared.doc.topics.length, 0);
+    assert.equal(cleared.doc.threads.length, 0);
+    assert.equal(cleared.doc.overview, null);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
 

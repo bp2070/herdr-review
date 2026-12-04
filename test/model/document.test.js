@@ -4,6 +4,7 @@ import {
   addComment,
   addCommentToDocument,
   countActiveReviewThreads,
+  deleteThread,
   deriveOverviewInfo,
   emptyReviewDocument,
   formatReviewDispatchPrompt,
@@ -11,6 +12,7 @@ import {
   promoteDraftThreadsToOpen,
   pruneCleanState,
   pruneCleanStateInDocument,
+  removeTopic,
   setThreadStatus,
   setThreadStatusInDocument,
   upsertTopics,
@@ -85,6 +87,17 @@ test("object-level ReviewDocument mutators chain cleanly without JSON round-trip
   assert.equal(s5.doc.topics.length, 1);
   assert.equal(s5.doc.threads.length, 0);
   assert.equal(s5.doc.overview?.text, "Object-level chaining test.");
+
+  const removedTopic = removeTopic(s5.doc, "tpc-1");
+  assert.equal(removedTopic.removed, 1);
+  assert.equal(removedTopic.doc.topics.length, 0);
+
+  const removedThread = deleteThread(s2.doc, "t-obj");
+  assert.equal(removedThread.removed, 1);
+  assert.equal(removedThread.doc.threads.length, 0);
+
+  assert.throws(() => addComment(emptyReviewDocument(), { body: "   " }), /cannot be empty/i);
+  assert.throws(() => setThreadStatus(s2.doc, "t-obj", "invalid-status"), /Invalid thread status/);
 });
 
 test("summary and suggestedCommit reset after full or partial commit and hide when working tree is clean", () => {

@@ -5,6 +5,7 @@ import {
   buildCompactNavItems,
   buildGitCommitCommands,
   buildTopicGroups,
+  computeFooterCounts,
   deriveCommitSuggestion,
   deriveOverviewInfo,
   filterFilesForReview,
@@ -177,4 +178,24 @@ test("deriveCommitSuggestion scopes to staged topic when partial staging is acti
     ["add", "-A"],
     ["commit", "-m", "feat: all"],
   ]);
+
+  const footer = computeFooterCounts(
+    [
+      { path: "a.ts", hasStaged: true, hasUnstaged: false },
+      { path: "b.ts", hasStaged: true, hasUnstaged: true },
+    ],
+    topics,
+    [{ status: "draft" }, { status: "open" }, { status: "addressed" }, { status: "resolved" }],
+  );
+  assert.deepEqual(footer, {
+    staged: 2,
+    unstaged: 1,
+    topics: 2,
+    draft: 1,
+    open: 1,
+    addressed: 1,
+    resolved: 1,
+    actionableForSubmit: 2,
+    unresolvedTotal: 2,
+  });
 });
