@@ -45,9 +45,24 @@ test("read-only Git calls in src and extension code go through runGitRead", () =
   const consumers = [
     path.join(repoDir, "src", "review-store.js"),
     path.join(repoDir, "extensions", "herdr-review", "index.ts"),
+    path.join(repoDir, "extensions", "herdr-review", "tools.ts"),
+    path.join(repoDir, "extensions", "herdr-review", "guards.ts"),
   ].map((file) => fsSync.readFileSync(file, "utf8")).join("\n");
   assert.match(gitContext, /function runGitRead\(args, options = \{\}\)/);
   assert.match(gitContext, /\[\.\.\.GIT_READ_ARGS, \.\.\.args\]/);
   assert.doesNotMatch(consumers, /execFileSync\(\s*["']git["']/);
   assert.doesNotMatch(consumers, /exec\(\s*["']git["']/);
+
+  const reviewIo = fsSync.readFileSync(path.join(repoDir, "mods", "review", "services", "review-io.js"), "utf8");
+  assert.match(reviewIo, /export function gitRead\(/);
+  assert.match(reviewIo, /exec\("git", \[\.\.\.GIT_READ_ARGS, \.\.\.args\]/);
+
+  const modReadFiles = [
+    path.join(repoDir, "mods", "review", "main.js"),
+    path.join(repoDir, "mods", "review", "roles", "pane.js"),
+    path.join(repoDir, "mods", "review", "roles", "nvim-bar.js"),
+    path.join(repoDir, "mods", "review", "roles", "add-topic-dialog.js"),
+    path.join(repoDir, "mods", "review", "services", "git-loader.js"),
+  ].map((file) => fsSync.readFileSync(file, "utf8")).join("\n");
+  assert.doesNotMatch(modReadFiles, /exec\(\s*["']git["']/);
 });

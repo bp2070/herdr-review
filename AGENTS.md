@@ -11,14 +11,18 @@ Installed into Herdr & Pi via:
 
 ## Repository layout
 
-- `mods/review/main.js` — Native GPUI workspace review pane (collapsible top **Summary**, Inline Topic Accordion + By-File view, interactive line/file/topic comment composer, `hc send` + clipboard review dispatch, **Commit Changes** modal dialog, and **Create Change Topic** modal).
-- `mods/review/model.js` — Pure Git status/numstat/diff parsers, `ReviewDocument` (`Overview`, `ChangeTopic`, `ReviewThread`, `SuggestedCommit`), `Unattributed` trust-bucket builder, commit derivation, and Catppuccin Mocha palette helpers. Keep free of GPUI, Herdr, and Node imports.
+- `mods/review/main.js` — Thin GPUI `GitReviewView` entrypoint (inline `runner` toggle role + delegation to role controllers).
+- `mods/review/roles/` — Role controllers: `pane.js` (workspace review pane + pre-render `reconcilePaneState`), `add-topic-dialog.js`, `commit-dialog.js`, and `nvim-bar.js`.
+- `mods/review/services/` — Herdr/Git I/O services free of GPUI builders: `review-io.js` (`gitRead`, `mutateReviewFile`, watch manager), `git-loader.js`, and `actions.js`.
+- `mods/review/ui/` — Stateless GPUI renderers: `primitives.js`, `threads.js`, `overview.js`, `compact-diff.js`, `compact-list.js`, `detail-outline.js`, `detail-diff.js`, and `pane-chrome.js`.
+- `mods/review/input/keymap-handler.js` — Detail Mode and Compact Mode keyboard dispatch.
+- `mods/review/model.js` & `mods/review/model/*.js` — Compatibility barrel + 10 pure ES modules (`constants`, `workspace`, `git`, `document`, `mutations`, `reviewed`, `grouping`, `derive`, `detail`, `keys`) free of GPUI, Herdr, and Node imports.
 - `mods/review/mod.json` — Mod registration (`place: "none"`, `focusable: true`, popup toggle runner).
 - `mods/review/*.svg` — Self-contained vector icons tinted by GPUI.
-- `extensions/herdr-review/index.ts` — Pi extension registering `record_change_topics`, `review_threads`, `/git-review`, and an `agent_before_settle` coverage guard.
-- `src/review-store.js` — Atomic Node/worktree-aware store reading and writing `<git-dir>/herdr-review.json`.
+- `extensions/herdr-review/` — Pi extension (`index.ts`, `schemas.ts`, `tools.ts`, `guards.ts`) registering `record_change_topics`, `review_threads`, `/git-review`, and lifecycle guards.
+- `src/git-context.js` & `src/review-store.js` — Shared read-only Git runner, agent-identity detection, and serialized atomic store for `<git-dir>/herdr-review.json`.
 - `bin/herdr-review.mjs` — CLI for recording topics, replying to review threads, listing, and pruning state.
-- `test/model.test.js`, `test/review-cli.test.js`, `test/keys.test.js` — Node `node:test` suite.
+- `test/` — Node `node:test` suite (`test/model/*.test.js`, `test/model-api.test.js`, `test/review-cli.test.js`, `test/keys.test.js`, `test/extension-guards.test.ts`).
 - `RECIPE.md` — Standalone Herdr build recipe.
 
 ## Commands

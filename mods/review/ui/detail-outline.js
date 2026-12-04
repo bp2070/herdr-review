@@ -1,0 +1,305 @@
+// Stateless Detail Mode left file/topic outline sidebar renderer.
+import { div } from "gpui-kit";
+import { h_flex, v_flex, Scrollbar } from "gpui-base";
+import { isFileReviewed, withAlpha } from "../model.js";
+import { icon, statusBadgeColors, stopPropagation } from "./primitives.js";
+
+/**
+ * Render the Detail Mode left sidebar listing topics & files (or flat files in FILE mode).
+ * @param {any} pane
+ * @param {{
+ *   topicGroups: any[],
+ *   detailEntries: any[],
+ *   activeEntry: any,
+ *   diffRowsByPath: Map<string, any[]>,
+ *   filesPaneActive: boolean,
+ * }} state
+ * @param {import("./primitives.js").UiThemeContext} ui
+ */
+export function renderDetailOutline(pane, {
+  topicGroups,
+  detailEntries,
+  activeEntry,
+  diffRowsByPath,
+  filesPaneActive,
+}, ui) {
+  const { p, mono } = ui;
+
+  const renderOutlineRow = (entry) => {
+    const file = entry.gitFile;
+    const isSelected = activeEntry?.key === entry.key;
+    const loadedRows = diffRowsByPath.get(file.path) ?? null;
+    const reviewed = isFileReviewed(pane.reviewDoc, file, loadedRows);
+    const badge = statusBadgeColors(file.status, p);
+    const activeThreads = entry.threads.filter((t) => t.status !== "resolved");
+
+    return h_flex()
+      .id(`out-row-${entry.key}`)
+      .w_full()
+      .min_h(26)
+      .px(6)
+      .py(3)
+      .gap(5)
+      .items_center()
+      .justify_between()
+      .rounded(4)
+      .border_l(2)
+      .border_color(isSelected ? p.mauve : "#00000000")
+      .bg(isSelected ? withAlpha(p.mauve, "1e") : "#00000000")
+      .cursor_pointer()
+      .hover((s) => s.bg(isSelected ? withAlpha(p.mauve, "28") : p.hover))
+      .on_click((_e, cx) => {
+        pane.detailFocusPane = "FILES";
+        pane.selectDetailEntry(entry, cx);
+      })
+      .child(
+        h_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(5)
+          .items_center()
+          .child(
+            div()
+              .id(`out-rev-${entry.key}`)
+              .size(16)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(3)
+              .border_1()
+              .border_color(reviewed ? withAlpha(p.teal, "66") : p.border)
+              .bg(reviewed ? withAlpha(p.teal, "24") : "#00000000")
+              .text_color(reviewed ? p.teal : p.dim)
+              .hover((s) => s.border_color(p.teal).text_color(p.teal))
+              .on_mouse_down("left", stopPropagation)
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                pane.toggleFileReviewed(file, cx);
+              })
+              .when(reviewed, (el) => el.child(icon("check", 9))),
+          )
+          .child(
+            div()
+              .w(15)
+              .h(15)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(3)
+              .bg(badge.bg)
+              .font_family(mono)
+              .text_size(9)
+              .font_bold()
+              .text_color(badge.fg)
+              .child(file.status),
+          )
+          .child(
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .child(
+                div()
+                  .truncate()
+                  .font_family(mono)
+                  .text_size(10.5)
+                  .when(isSelected, (el) => el.font_semibold().text_color(p.text))
+                  .when(!isSelected, (el) => el.text_color(reviewed ? p.dim : p.text))
+                  .child(file.name),
+              )
+              .when(Boolean(file.dir), (el) =>
+                el.child(
+                  div()
+                    .truncate()
+                    .font_family(mono)
+                    .text_size(9)
+                    .text_color(p.dim)
+                    .child(file.dir),
+                ),
+              ),
+          ),
+      )
+      .child(
+        h_flex()
+          .flex_none()
+          .gap(4)
+          .items_center()
+          .font_family(mono)
+          .text_size(9)
+          .when(activeThreads.length > 0, (el) =>
+            el.child(
+              h_flex()
+                .px(3)
+                .gap(2)
+                .items_center()
+                .rounded(3)
+                .bg(withAlpha(p.yellow, "22"))
+                .text_color(p.yellow)
+                .child(icon("message-square", 8))
+                .child(String(activeThreads.length)),
+            ),
+          )
+          .child(
+            h_flex()
+              .gap(1)
+              .child(div().text_color(p.green).child(`+${file.additions}`))
+              .child(div().text_color(p.red).child(`-${file.deletions}`)),
+          ),
+      );
+  };
+
+  const outlineChildren = [];
+  if (pane.viewMode === "TOPIC") {
+    const entriesByTopic = new Map();
+    for (const e of detailEntries) {
+      const list = entriesByTopic.get(e.topicId) ?? [];
+      list.push(e);
+      entriesByTopic.set(e.topicId, list);
+    }
+    for (let ti = 0; ti < topicGroups.length; ti++) {
+      const group = topicGroups[ti];
+      const groupEntries = entriesByTopic.get(group.id) ?? [];
+      if (groupEntries.length === 0) continue;
+      const reviewedInGroup = groupEntries.filter((e) =>
+        isFileReviewed(pane.reviewDoc, e.gitFile, diffRowsByPath.get(e.filePath) ?? null),
+      ).length;
+
+      outlineChildren.push(
+        v_flex()
+          .id(`out-tpc-${group.id}`)
+          .w_full()
+          .gap(2)
+          .pb(4)
+          .child(
+            h_flex()
+              .px(5)
+              .py(3)
+              .gap(5)
+              .items_center()
+              .justify_between()
+              .rounded(4)
+              .bg(withAlpha(p.surface0, "88"))
+              .child(
+                h_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .gap(5)
+                  .items_center()
+                  .child(
+                    div()
+                      .px(4)
+                      .py(0.5)
+                      .flex_none()
+                      .rounded(3)
+                      .bg(group.isUnattributed ? p.mantle : withAlpha(p.mauve, "24"))
+                      .font_family(mono)
+                      .text_size(8.5)
+                      .font_semibold()
+                      .text_color(group.isUnattributed ? p.dim : p.mauve)
+                      .child(group.isUnattributed ? "Other" : `T${ti + 1}`),
+                  )
+                  .child(
+                    div()
+                      .flex_1()
+                      .min_w(0)
+                      .truncate()
+                      .text_size(10.5)
+                      .font_semibold()
+                      .text_color(group.isUnattributed ? p.subtext : p.text)
+                      .child(group.title),
+                  ),
+              )
+              .child(
+                div()
+                  .flex_none()
+                  .font_family(mono)
+                  .text_size(9)
+                  .text_color(reviewedInGroup === groupEntries.length ? p.teal : p.dim)
+                  .child(`${reviewedInGroup}/${groupEntries.length}`),
+              ),
+          )
+          .children(groupEntries.map(renderOutlineRow)),
+      );
+    }
+  } else {
+    for (const entry of detailEntries) {
+      outlineChildren.push(renderOutlineRow(entry));
+    }
+  }
+
+  return v_flex()
+    .w(265)
+    .flex_none()
+    .h_full()
+    .min_h(0)
+    .bg(p.mantle)
+    .rounded(6)
+    .border_1()
+    .border_color(filesPaneActive ? p.mauve : p.border)
+    .overflow_hidden()
+    .on_mouse_down("left", (_e, cx) => {
+      if (pane.detailFocusPane !== "FILES") {
+        pane.detailFocusPane = "FILES";
+        cx.notify();
+      }
+    })
+    .child(
+      h_flex()
+        .h(22)
+        .flex_none()
+        .px(8)
+        .items_center()
+        .justify_between()
+        .bg(filesPaneActive ? withAlpha(p.mauve, "1c") : withAlpha(p.surface0, "66"))
+        .border_b(1)
+        .border_color(filesPaneActive ? withAlpha(p.mauve, "55") : p.border)
+        .font_family(mono)
+        .text_size(9.5)
+        .child(
+          div()
+            .font_semibold()
+            .text_color(filesPaneActive ? p.mauve : p.dim)
+            .child(pane.viewMode === "TOPIC" ? "Topics & Files" : "Files"),
+        )
+        .child(
+          div()
+            .text_size(9)
+            .text_color(filesPaneActive ? p.text : p.dim)
+            .child(`${detailEntries.length}`),
+        ),
+    )
+    .child(
+      div()
+        .flex_1()
+        .min_h(0)
+        .relative()
+        .child(
+          v_flex()
+            .id("detail-outline-list")
+            .track_scroll(pane.outlineScroll)
+            .absolute()
+            .inset_0()
+            .overflow_y_scroll()
+            .p(5)
+            .gap(3)
+            .children(outlineChildren)
+            .when(outlineChildren.length === 0, (el) =>
+              el.child(
+                div()
+                  .py(18)
+                  .px(8)
+                  .font_family(mono)
+                  .text_size(10.5)
+                  .text_color(p.dim)
+                  .child(
+                    pane.files.length > 0
+                      ? "No files match filter."
+                      : "Working tree clean.",
+                  ),
+              ),
+            ),
+        )
+        .child(Scrollbar.vertical("detail-outline-list").absolute().inset_0()),
+    );
+}

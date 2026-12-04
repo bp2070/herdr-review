@@ -154,8 +154,8 @@ Extract incrementally in order of independence, verifying `herdr-app check mods/
 - **UI renderers (`mods/review/ui/*`)** are stateless functions taking `(pane, ui, cx)` (where `ui = { p, mono, nowMs, stop }`) and returning GPUI elements. Because `mods/review/jsconfig.json` enables `checkJs: true` and `strict: true` (including `noImplicitAny`), add lightweight JSDoc `@typedef` / `@param` annotations for shared context objects (`PaneController`, `UiThemeContext`) as functions are extracted off `GitReviewView`.
 - **Services (`mods/review/services/*`)** own Git/Herdr I/O and mutations, staying free of GPUI element builders so they only depend on `herdr` and `model.js`.
 
-- [ ] **3.1 — Extract `review-io.js` and overlay role controllers**
-  - Status: Todo
+- [x] **3.1 — Extract `review-io.js` and overlay role controllers**
+  - Status: Complete — extracted `services/review-io.js` (`gitRead`, `mutateReviewFile`, `readReviewSettingsFile`, `createFolderWatchManager`, `spaceAgents`), `roles/nvim-bar.js`, `roles/add-topic-dialog.js`, and `roles/commit-dialog.js`; `test/keys.test.js` enforces `gitRead` usage across `mods/review/`.
   - Targets:
     - `mods/review/services/review-io.js` (~160 lines) — `gitRead` (always prefixing `GIT_READ_ARGS`), `mutateReviewFile` (preserving both local `writeTextFile` CAS and remote `on` writes via `sh`/`powershell.exe`), `loadReviewSettings`, `watchFolder` management
     - `mods/review/roles/nvim-bar.js` (~120 lines) — floating Neovim top bar (`init`, `render`, `close` focus restoration)
@@ -166,20 +166,20 @@ Extract incrementally in order of independence, verifying `herdr-app check mods/
     - Start with `nvim-bar.js` to validate `init`/`render`/`close` delegation and focus restoration (`pane.focus` + `SHARED_BUMP_KEY`), then use `add-topic-dialog.js` as the real validation gate for controller-owned GPUI handles (`InputState`, `TextareaState`, `cx.spawn`, `cx.notify()`), since `nvim-bar.js` owns only plain scalar fields.
     - Delegate `GitReviewView.close()` to `this.controller?.close?.()` so `nvim-bar` focus restoration and `pane` watch cleanup (`stopWatches()`) stay intact.
 
-- [ ] **3.2 — Extract shared UI primitives & thread/overview components**
-  - Status: Todo
+- [x] **3.2 — Extract shared UI primitives & thread/overview components**
+  - Status: Complete — extracted `ui/primitives.js`, `ui/threads.js`, and `ui/overview.js` and deduplicated dialog/bar helpers.
   - Targets:
     - `mods/review/ui/primitives.js` (~180 lines) — `icon`, `monoFontFamily`, `stopPropagation`, status/thread badges, reviewed checkbox, `+N -M` stat pill, icon button, modal shell
     - `mods/review/ui/threads.js` (~220 lines) — `renderInlineComposer`, `renderThreadCard`
     - `mods/review/ui/overview.js` (~120 lines) — `renderOverviewCard`, `renderReviewDispatchBar`
 
-- [ ] **3.3 — Extract keyboard dispatch out of `renderPane`**
-  - Status: Todo
+- [x] **3.3 — Extract keyboard dispatch out of `renderPane`**
+  - Status: Complete — extracted `input/keymap-handler.js` (`handlePaneKeyDown`, `handleDetailKey`, `handleCompactKey`).
   - Target: `mods/review/input/keymap-handler.js` (~220 lines)
   - Scope: Pull the inline `on_key_down` block out of `renderPane` into `handleDetailKey` and `handleCompactKey`.
 
-- [ ] **3.4 — Split Detail Mode & Compact Mode view renderers**
-  - Status: Todo
+- [x] **3.4 — Split Detail Mode & Compact Mode view renderers**
+  - Status: Complete — extracted `ui/compact-diff.js`, `ui/compact-list.js`, `ui/detail-outline.js`, `ui/detail-diff.js`, and `ui/pane-chrome.js`.
   - Targets:
     - `mods/review/ui/detail-outline.js` (~250–320 lines) — left file/topic outline from `renderDetailWorkspace`
     - `mods/review/ui/detail-diff.js` (~350–450 lines) — right-hand header, pinned topic context strip, and virtualized diff rows (split into `detail-diff-rows.js` only if it improves clarity)
@@ -187,8 +187,8 @@ Extract incrementally in order of independence, verifying `herdr-app check mods/
     - `mods/review/ui/compact-list.js` (~350–450 lines) — `renderFileItemRow`, `renderTopicGroupCard`, `renderByFileRow` (currently ~599 lines combined; split into `compact-topic-card.js` + `compact-file-row.js` if still over ~400 lines after primitive extraction)
     - `mods/review/ui/pane-chrome.js` (~220 lines) — top toolbar, search/filter bar, discard banner, footer
 
-- [ ] **3.5 — Extract remaining I/O services, `PaneController`, & pane state reconciliation**
-  - Status: Todo
+- [x] **3.5 — Extract remaining I/O services, `PaneController`, & pane state reconciliation**
+  - Status: Complete — extracted `services/git-loader.js`, `services/actions.js`, and `roles/pane.js` (with pre-render `reconcilePaneState`); `mods/review/main.js` is now a 73-line thin entrypoint.
   - Targets:
     - `mods/review/services/git-loader.js` (~240 lines) — `refresh`, `loadFullDiff`, diff cache helpers (reusing `gitRead` from `services/review-io.js`, including the two `rev-parse` calls currently at `main.js:1412-1413`)
     - `mods/review/services/actions.js` (~250–350 lines) — staging, discard, topic/thread mutations, `openInFloatingNvim`, `submitReviewToAgent` / `copyReviewPrompt`
@@ -196,7 +196,7 @@ Extract incrementally in order of independence, verifying `herdr-app check mods/
     - `mods/review/main.js` (~100 lines) — thin `GitReviewView` entrypoint (inline ~20-line `runner` role + delegation of `init`, `render`, and `close` to role controllers)
 
 - [ ] **3.6 — Final live-app regression & docs sync**
-  - Status: Todo
+  - Status: In Progress — `AGENTS.md` updated and `README.md`/`RECIPE.md` checked; `npm run validate` and installed-junction `herdr-app check` pass. Interactive live-app smoke scenarios in Herdr remain to be exercised manually.
   - Scope:
     - Full end-to-end verification in Herdr: toggle pane (`alt-shift-g`), open/submit Add Topic & Commit dialogs, open & close floating Neovim bar (confirm focus returns), zoom into Detail mode, test keyboard navigation, stage/unstage, and inline comment composer/dispatch.
     - Update `AGENTS.md` (Repository layout section) and check `README.md` / `RECIPE.md` for any stale internal file paths.
