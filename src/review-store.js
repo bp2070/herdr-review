@@ -160,12 +160,13 @@ function readDirtyPathsSet(repoRoot) {
 export async function readReviewState({ cwd = process.cwd() } = {}) {
   const { repoRoot, gitDir, reviewFile } = resolveGitPaths(cwd);
   const raw = await readTextIfExists(reviewFile);
-  if (!raw.trim()) {
-    return { repoRoot, gitDir, reviewFile, doc: emptyReviewDocument() };
-  }
-  const parsedDoc = parseReviewDocument(raw);
   const dirtyPaths = readDirtyPathsSet(repoRoot);
   const headSha = readHeadSha(repoRoot);
+  const dirtyFiles = dirtyPaths ? [...dirtyPaths] : [];
+  if (!raw.trim()) {
+    return { repoRoot, gitDir, reviewFile, headSha, dirtyFiles, doc: emptyReviewDocument() };
+  }
+  const parsedDoc = parseReviewDocument(raw);
   if (dirtyPaths) {
     const headChanged = Boolean(headSha && parsedDoc.headSha && headSha !== parsedDoc.headSha);
     const hasCleanTopicFiles = parsedDoc.topics.some((t) =>
@@ -186,10 +187,10 @@ export async function readReviewState({ cwd = process.cwd() } = {}) {
         headSha,
       });
       await writeAtomic(reviewFile, pruned.text).catch(() => {});
-      return { repoRoot, gitDir, reviewFile, doc: pruned.doc };
+      return { repoRoot, gitDir, reviewFile, headSha, dirtyFiles, doc: pruned.doc };
     }
   }
-  return { repoRoot, gitDir, reviewFile, doc: parsedDoc };
+  return { repoRoot, gitDir, reviewFile, headSha, dirtyFiles, doc: parsedDoc };
 }
 
 export async function upsertReviewTopics({
@@ -203,17 +204,17 @@ export async function upsertReviewTopics({
 } = {}) {
   const { repoRoot, reviewFile } = resolveGitPaths(cwd);
   const headSha = readHeadSha(repoRoot);
+  const dirtyPaths = readDirtyPathsSet(repoRoot);
+  const dirtyFiles = dirtyPaths ? [...dirtyPaths] : [];
   let current = await readTextIfExists(reviewFile);
-  if (current.trim() && !replaceAll) {
-    const dirtyPaths = readDirtyPathsSet(repoRoot);
-    if (dirtyPaths) {
-      current = pruneCleanStateInDocument(current, dirtyPaths, {
-        dropResolvedThreads: true,
-        headSha,
-      }).text;
-    }
+  if (current.trim() && !replaceAll && dirtyPaths) {
+    current = pruneCleanStateInDocument(current, dirtyPaths, {
+      dropResolvedThreads: true,
+      headSha,
+    }).text;
   }
 
+  const ignoredCleanSet = new Set();
   const normalizedIncoming = topics.map((t) => {
     const rawFiles = Array.isArray(t.files) ? t.files : [];
     const files = rawFiles
@@ -221,6 +222,10 @@ export async function upsertReviewTopics({
         const entry = typeof f === "string" ? { filePath: f } : { ...f };
         const normPath = resolveRepoRelativePath(entry.filePath, cwd, repoRoot);
         if (!normPath) return null;
+        if (dirtyPaths && !dirtyPaths.has(normPath)) {
+          ignoredCleanSet.add(normPath);
+          return null;
+        }
         let diffHunk = entry.diffHunk;
         if (!diffHunk && autoHunk) {
           diffHunk = captureAutoDiffHunk(repoRoot, normPath);
@@ -266,6 +271,9 @@ export async function upsertReviewTopics({
   return {
     repoRoot,
     reviewFile,
+    headSha,
+    dirtyFiles,
+    ignoredCleanFiles: [...ignoredCleanSet],
     upserted: result.upserted,
     doc: result.doc,
   };

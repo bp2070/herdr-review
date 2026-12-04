@@ -183,11 +183,39 @@ test("herdr-review CLI preserves summary on single-file revert and resets it whe
     const afterPartialCommit = JSON.parse(
       execFileSync(process.execPath, [cliPath, "list", "--cwd", repo, "--json"], { encoding: "utf8" }),
     );
+    assert.equal(afterPartialCommit.headSha, head2);
+    assert.deepEqual(afterPartialCommit.dirtyFiles, ["src/c.ts"]);
     assert.equal(afterPartialCommit.doc.headSha, head2);
     assert.equal(afterPartialCommit.doc.overview, null);
     assert.equal(afterPartialCommit.doc.suggestedCommit, null);
     assert.equal(afterPartialCommit.doc.topics.length, 1);
     assert.equal(afterPartialCommit.doc.topics[0].id, "tpc-c");
+
+    // Upserting with an already-committed clean file ignores the clean file and reports ignoredCleanFiles
+    const staleUpsert = JSON.parse(
+      execFileSync(process.execPath, [cliPath, "upsert-json"], {
+        input: JSON.stringify({
+          cwd: repo,
+          replaceAll: true,
+          overview: "Updates c.",
+          suggestedCommit: { subject: "feat: update c" },
+          topics: [
+            {
+              id: "tpc-stale",
+              title: "Mixed stale and live",
+              files: [{ filePath: "src/a.ts" }, { filePath: "src/c.ts" }],
+            },
+          ],
+        }),
+        encoding: "utf8",
+      }),
+    );
+    assert.deepEqual(staleUpsert.ignoredCleanFiles, ["src/a.ts"]);
+    assert.deepEqual(staleUpsert.dirtyFiles, ["src/c.ts"]);
+    assert.deepEqual(
+      staleUpsert.doc.topics[0].files.map((f) => f.filePath),
+      ["src/c.ts"],
+    );
   } finally {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }

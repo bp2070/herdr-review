@@ -32,6 +32,7 @@ import {
   spaces,
   theme,
   watchFolder,
+  window as app,
   writeTextFile,
 } from "herdr";
 import {
@@ -43,6 +44,7 @@ import {
   addCommentToDocument,
   annotateFullFileHunks,
   buildDetailFileList,
+  buildEditorLaunchArgv,
   buildFullFileDiffLines,
   buildGitCommitCommands,
   buildTopicGroups,
@@ -247,7 +249,7 @@ export default class GitReviewView extends View {
               .font_semibold()
               .text_color(p.teal)
               .child(icon("code", 10))
-              .child("nvim"),
+              .child("editor"),
           )
           .child(
             div()
@@ -277,7 +279,7 @@ export default class GitReviewView extends View {
           .flex_none()
           .gap(8)
           .items_center()
-          .child(div().text_size(9.5).text_color(p.dim).child(":q to close"))
+          .child(div().text_size(9.5).text_color(p.dim).child("Exit editor to close"))
           .child(
             h_flex()
               .id("nvim-float-close")
@@ -1247,7 +1249,7 @@ export default class GitReviewView extends View {
         const raw = await nextCommand();
         const cmd = String(raw || "").split(".").pop();
         if (cmd === "focus") {
-          this.handle.focus();
+          this.schedulePaneFocus(cx);
           cx.notify();
         } else if (cmd === "refresh") {
           this.refresh(cx, true);
@@ -1266,6 +1268,11 @@ export default class GitReviewView extends View {
   }
 
   async close() {
+    if (this.role === "nvim-bar") {
+      if (this.nvimPreviousPane) run("pane.focus", { pane: this.nvimPreviousPane });
+      run(`${MOD_NAME}.focus`);
+      return;
+    }
     this.stopWatches();
   }
 
@@ -1809,13 +1816,20 @@ export default class GitReviewView extends View {
     const root = this.root;
     const on = this.on;
     const targetLine = Number(line) > 0 ? Math.floor(Number(line)) : 1;
-    const previousPane = focused()?.pane ?? null;
+    const previousPane = this.getMyPane(this.currentLocation())?.pane ?? focused()?.pane ?? null;
     this.openingNvim = true;
     this.actionError = null;
     cx?.notify?.();
 
     cx.spawn(async (cx) => {
       try {
+        const isWindows = on == null && app()?.platform === "windows";
+        const editorArgv = buildEditorLaunchArgv({
+          filePath,
+          line: targetLine,
+          isWindows,
+        });
+        if (!editorArgv) throw new Error("Missing file path to open in editor.");
         const args = [
           "run",
           "--json",
@@ -1826,9 +1840,7 @@ export default class GitReviewView extends View {
           "--cwd",
           root,
           "--",
-          "nvim",
-          `+${targetLine}`,
-          filePath,
+          ...editorArgv,
         ];
         const res = await hc(args);
         if (res.code !== 0) {
@@ -1839,11 +1851,11 @@ export default class GitReviewView extends View {
           } catch {
             // keep raw stderr
           }
-          throw new Error(`Could not launch nvim: ${msg}`);
+          throw new Error(`Could not launch editor: ${msg}`);
         }
         const parsed = JSON.parse(res.stdout);
         const address = parsed?.address;
-        if (!address) throw new Error("hc run did not return a terminal address for nvim.");
+        if (!address) throw new Error("hc run did not return a terminal address for editor.");
 
         openOverlay({
           kind: "dialog",
@@ -1875,7 +1887,7 @@ export default class GitReviewView extends View {
       } catch (err) {
         this.actionError = String(err?.message ?? err);
         notify({
-          title: "Neovim",
+          title: "Editor",
           body: this.actionError,
           level: "error",
         });
@@ -4037,7 +4049,7 @@ export default class GitReviewView extends View {
                           ),
                         )
                         .child(icon("code", 10))
-                        .child(this.openingNvim ? "Opening…" : `nvim :${targetNvimLine}`),
+                        .child(this.openingNvim ? "Opening…" : `edit :${targetNvimLine}`),
                     )
                     // Comment on focused line / file button
                     .child(
@@ -4321,7 +4333,7 @@ export default class GitReviewView extends View {
             .child(filesPaneActive ? "j/k file" : "j/k hunk · J/K line")
             .child("v reviewed (V next)")
             .child("c comment")
-            .child("o nvim")
+            .child("o edit")
             .child("s stage")
             .child("d compact"),
         );

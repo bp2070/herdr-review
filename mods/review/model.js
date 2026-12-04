@@ -1790,3 +1790,37 @@ export function resolveTargetLineForRow(rows = [], rowIdx = 0) {
   if (m) return Math.max(1, Number(m[1]) || 1);
   return 1;
 }
+
+export function buildEditorLaunchArgv({ filePath, line = 1, isWindows = false } = {}) {
+  const cleanFile = String(filePath ?? "").trim();
+  const targetLine = Number(line) > 0 ? Math.floor(Number(line)) : 1;
+  if (!cleanFile) return null;
+
+  if (isWindows) {
+    const psFile = cleanFile.replace(/'/g, "''");
+    const script = [
+      `$f = '${psFile}'`,
+      `$ln = ${targetLine}`,
+      `$raw = if ($env:VISUAL) { $env:VISUAL } elseif ($env:EDITOR) { $env:EDITOR } else { 'nvim' }`,
+      `$parts = @($raw.Trim() -split '\\s+' | Where-Object { $_ })`,
+      `$cmd = $parts[0]`,
+      `$extra = if ($parts.Length -gt 1) { $parts[1..($parts.Length - 1)] } else { @() }`,
+      `$base = [IO.Path]::GetFileNameWithoutExtension($cmd).ToLowerInvariant()`,
+      `if ($base -in @('hx','helix','micro')) { & $cmd @extra "$($f):$($ln)" } elseif ($base -in @('code','code-insiders','cursor','windsurf')) { & $cmd @extra '-g' "$($f):$($ln)" } else { & $cmd @extra "+$ln" $f }`,
+    ].join("; ");
+    return ["pwsh", "-NoLogo", "-Command", script];
+  }
+
+  const safeShScript = [
+    `f="$1"; ln="$2"`,
+    `ed="\${VISUAL:-\${EDITOR:-nvim}}"`,
+    `cmd="\${ed%% *}"`,
+    `base="\${cmd##*/}"`,
+    `case "$base" in`,
+    `  hx|helix|micro) exec $ed "$f:$ln" ;;`,
+    `  code|code-insiders|cursor|windsurf) exec $ed -g "$f:$ln" ;;`,
+    `  *) exec $ed "+$ln" "$f" ;;`,
+    `esac`,
+  ].join("\n");
+  return ["sh", "-lc", safeShScript, "_", cleanFile, String(targetLine)];
+}

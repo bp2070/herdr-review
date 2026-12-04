@@ -240,6 +240,7 @@ function detectAgentName(explicit?: string): string {
 export default function herdrGitReviewExtension(pi: ExtensionAPI) {
   const unattributedEdits = new Map<string, { repoRoot: string; filePath: string }>();
   const touchedReposThisRun = new Set<string>();
+  const lastSeenHeadByRepo = new Map<string, string>();
   let updatedOverviewThisRun = false;
   let updatedSuggestedCommitThisRun = false;
   let remindedThisRun = false;
@@ -353,7 +354,10 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
       });
 
       const recordedPaths = saved.upserted.flatMap((t: any) => t.files.map((f: any) => f.filePath));
-      if (saved.repoRoot) touchedReposThisRun.add(saved.repoRoot);
+      if (saved.repoRoot) {
+        touchedReposThisRun.add(saved.repoRoot);
+        if (saved.headSha) lastSeenHeadByRepo.set(saved.repoRoot.toLowerCase(), saved.headSha);
+      }
       markTopicFilesRecorded(saved.repoRoot, recordedPaths);
       if (saved.doc.overview?.text) updatedOverviewThisRun = true;
       if (saved.doc.suggestedCommit?.subject) updatedSuggestedCommitThisRun = true;
@@ -367,6 +371,12 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
         ? ` Note: ${missingMeta.join(" and ")} ${missingMeta.length === 1 ? "is" : "are"} currently empty in Herdr Review—include ${missingMeta.length === 1 ? "it" : "them"} in \`record_change_topics\`.`
         : "";
 
+      const ignoredClean = Array.isArray(saved.ignoredCleanFiles) ? saved.ignoredCleanFiles : [];
+      const activeDirty = Array.isArray(saved.dirtyFiles) ? saved.dirtyFiles : [];
+      const ignoredNote = ignoredClean.length
+        ? ` Ignored clean/committed file(s): ${ignoredClean.join(", ")}. Active dirty file(s): ${activeDirty.length ? activeDirty.join(", ") : "(none)"}.`
+        : "";
+
       const commitMsg = saved.doc.suggestedCommit?.subject
         ? ` | commit: "${saved.doc.suggestedCommit.subject}"`
         : "";
@@ -374,13 +384,14 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
         content: [
           {
             type: "text",
-            text: `Recorded ${saved.upserted.length} topic(s) across ${recordedPaths.length} file entry/entries (${saved.doc.topics.length} total topics)${commitMsg}.${missingNote}`,
+            text: `Recorded ${saved.upserted.length} topic(s) across ${recordedPaths.length} file entry/entries (${saved.doc.topics.length} total topics)${commitMsg}.${missingNote}${ignoredNote}`,
           },
         ],
         details: {
           action: "upsert",
           upsertedTopics: saved.upserted.length,
           totalTopics: saved.doc.topics.length,
+          ignoredCleanFiles: ignoredClean,
         },
       };
     },
@@ -523,13 +534,30 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
   pi.on("before_agent_start", async (event, ctx) => {
     try {
       const state = runCliJson(["list", "--cwd", ctx.cwd, "--json"]);
-      const openCount = state.doc.threads.filter((t: any) => t.status === "open").length;
-      const openHint =
-        openCount > 0
-          ? ` There ${openCount === 1 ? "is 1 open review thread" : `are ${openCount} open review threads`} in this repository—use \`review_threads\` to inspect or reply as you address them.`
-          : "";
+      // Keep the system prompt section static so prompt prefix caching is never invalidated.
       event.systemPromptOptions.sections.herdr_git_review =
-        `Keep Herdr Review updated via \`record_change_topics\` (or \`tools.record_change_topics\` in \`codemode\`): provide a concise high-level \`overview\`, group related edits into logical \`topics\`, and set \`suggestedCommit\`.${openHint}`;
+        "Keep Herdr Review updated via `record_change_topics` (or `tools.record_change_topics` in `codemode`): provide a concise high-level `overview`, group related edits into logical `topics`, and set `suggestedCommit`. Use `review_threads` to inspect or reply to open review threads.";
+
+      if (event.messageType === "user" && state.repoRoot && state.headSha) {
+        const repoKey = String(state.repoRoot).toLowerCase();
+        const prevHead = lastSeenHeadByRepo.get(repoKey);
+        lastSeenHeadByRepo.set(repoKey, state.headSha);
+        if (prevHead && prevHead !== state.headSha) {
+          const shortSha = String(state.headSha).slice(0, 7);
+          const dirtyFiles = Array.isArray(state.dirtyFiles) ? state.dirtyFiles : [];
+          const dirtySummary =
+            dirtyFiles.length === 0
+              ? "The working tree is currently clean."
+              : `Active uncommitted file(s) (${dirtyFiles.length}): ${dirtyFiles.slice(0, 20).join(", ")}${dirtyFiles.length > 20 ? ` (+${dirtyFiles.length - 20} more)` : ""}.`;
+          return {
+            message: {
+              customType: "herdr-git-review-head-moved",
+              content: `Note: Git HEAD moved to ${shortSha} since the last turn (previous changes were committed). ${dirtySummary} Scope any \`record_change_topics\` updates strictly to the current uncommitted diff—do not carry over already-committed topics or files.`,
+              display: false,
+            },
+          };
+        }
+      }
     } catch {
       delete event.systemPromptOptions.sections.herdr_git_review;
     }

@@ -5,6 +5,7 @@ import {
   addCommentToDocument,
   annotateFullFileHunks,
   buildDetailFileList,
+  buildEditorLaunchArgv,
   buildFullFileDiffLines,
   buildGitCommitCommands,
   buildTopicGroups,
@@ -604,4 +605,19 @@ test("Detail Mode helpers: resolveDetailMode, buildDetailFileList, hunk stepping
   assert.equal(annotated[annotatedSpans[1].start].kind, "@");
   assert.match(annotated[annotatedSpans[1].start].text, /\+1 \/ -1/);
   assert.equal(annotatedSpans[1].end - annotatedSpans[1].start, 3); // header + del + add
+
+  // buildEditorLaunchArgv launches via shell profile with $VISUAL/$EDITOR support
+  const winArgv = buildEditorLaunchArgv({ filePath: "src/it's.ts", line: 42, isWindows: true });
+  assert.equal(winArgv[0], "pwsh");
+  assert.equal(winArgv[1], "-NoLogo");
+  assert.match(winArgv[3], /\$f = 'src\/it''s\.ts'/);
+  assert.match(winArgv[3], /\$env:VISUAL/);
+  assert.match(winArgv[3], /\$env:EDITOR/);
+  assert.doesNotMatch(winArgv[3], /;\s*(elseif|else)\b/);
+
+  const posixArgv = buildEditorLaunchArgv({ filePath: "src/app.ts", line: 17, isWindows: false });
+  assert.equal(posixArgv[0], "sh");
+  assert.equal(posixArgv[1], "-lc");
+  assert.equal(posixArgv[4], "src/app.ts");
+  assert.equal(posixArgv[5], "17");
 });
