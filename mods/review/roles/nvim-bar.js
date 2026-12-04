@@ -109,6 +109,7 @@ export class NvimBarController {
               .text_size(10)
               .text_color(p.subtext)
               .cursor_pointer()
+              .tooltip("Close floating editor")
               .hover((s) => s.bg(withAlpha(p.red, "24")).text_color(p.red))
               .on_mouse_down("left", stop)
               .on_click((_e, cx) => {

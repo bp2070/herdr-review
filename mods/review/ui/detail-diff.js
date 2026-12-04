@@ -288,6 +288,15 @@ export function renderDetailDiffPane(pane, {
 
   const stageIcon = file.staged ? "check-square" : file.partiallyStaged ? "minus-square" : "square";
   const stageColor = file.staged ? p.green : file.partiallyStaged ? p.yellow : p.dim;
+  const stageKey = formatKeyLabel(pane.keyMap.stage);
+  const prevHunkKey = formatKeyLabel(pane.keyMap.prevHunk) || "[";
+  const nextHunkKey = formatKeyLabel(pane.keyMap.nextHunk) || "]";
+  const prevFileKey = formatKeyLabel(pane.keyMap.prevFile) || "p";
+  const nextFileKey = formatKeyLabel(pane.keyMap.nextFile) || "n";
+  const editKey = formatKeyLabel(pane.keyMap.edit);
+  const cmtKey = formatKeyLabel(pane.keyMap.comment);
+  const revKey = formatKeyLabel(pane.keyMap.reviewed);
+  const revNextKey = formatKeyLabel(pane.keyMap.reviewedNext);
 
   return v_flex()
     .flex_1()
@@ -337,6 +346,7 @@ export function renderDetailDiffPane(pane, {
                     .rounded(4)
                     .text_color(stageColor)
                     .cursor_pointer()
+                    .tooltip(`${file.staged ? "Unstage file" : "Stage file"}${stageKey ? ` (${stageKey})` : ""}`)
                     .hover((s) => s.bg(p.surface0).text_color(p.green))
                     .on_mouse_down("left", stopPropagation)
                     .on_click((_e, cx) => pane.toggleStageFile(file, cx))
@@ -393,10 +403,11 @@ export function renderDetailDiffPane(pane, {
                           .px(3)
                           .text_color(p.subtext)
                           .cursor_pointer()
+                          .tooltip(`Previous hunk (${prevHunkKey})`)
                           .hover((s) => s.text_color(p.text))
                           .on_mouse_down("left", stopPropagation)
                           .on_click((_e, cx) => pane.stepDetailHunk(-1, activeRows, cx))
-                          .child(formatKeyLabel(pane.keyMap.prevHunk) || "["),
+                          .child(prevHunkKey),
                       )
                       .child(
                         div()
@@ -410,10 +421,11 @@ export function renderDetailDiffPane(pane, {
                           .px(3)
                           .text_color(p.subtext)
                           .cursor_pointer()
+                          .tooltip(`Next hunk (${nextHunkKey})`)
                           .hover((s) => s.text_color(p.text))
                           .on_mouse_down("left", stopPropagation)
                           .on_click((_e, cx) => pane.stepDetailHunk(1, activeRows, cx))
-                          .child(formatKeyLabel(pane.keyMap.nextHunk) || "]"),
+                          .child(nextHunkKey),
                       ),
                   ),
                 )
@@ -433,10 +445,11 @@ export function renderDetailDiffPane(pane, {
                         .px(3)
                         .text_color(p.subtext)
                         .cursor_pointer()
+                        .tooltip(`Previous file (${prevFileKey})`)
                         .hover((s) => s.text_color(p.text))
                         .on_mouse_down("left", stopPropagation)
                         .on_click((_e, cx) => pane.stepDetailFile(-1, detailEntries, cx))
-                        .child(formatKeyLabel(pane.keyMap.prevFile) || "p"),
+                        .child(prevFileKey),
                     )
                     .child(
                       div()
@@ -450,10 +463,11 @@ export function renderDetailDiffPane(pane, {
                         .px(3)
                         .text_color(p.subtext)
                         .cursor_pointer()
+                        .tooltip(`Next file (${nextFileKey})`)
                         .hover((s) => s.text_color(p.text))
                         .on_mouse_down("left", stopPropagation)
                         .on_click((_e, cx) => pane.stepDetailFile(1, detailEntries, cx))
-                        .child(formatKeyLabel(pane.keyMap.nextFile) || "n"),
+                        .child(nextFileKey),
                     ),
                 )
                 .child(
@@ -470,6 +484,7 @@ export function renderDetailDiffPane(pane, {
                     .text_color(p.teal)
                     .font_semibold()
                     .cursor_pointer()
+                    .tooltip(`Open in floating editor at line ${targetNvimLine}${editKey ? ` (${editKey})` : ""}`)
                     .hover((s) => s.bg(withAlpha(p.teal, "34")))
                     .on_mouse_down("left", stopPropagation)
                     .on_click((_e, cx) =>
@@ -499,6 +514,7 @@ export function renderDetailDiffPane(pane, {
                     .bg(p.surface0)
                     .text_color(p.subtext)
                     .cursor_pointer()
+                    .tooltip(`Add review comment${targetNvimLine ? ` at line ${targetNvimLine}` : ""}${cmtKey ? ` (${cmtKey})` : ""}`)
                     .hover((s) => s.bg(p.hover).text_color(p.mauve))
                     .on_mouse_down("left", stopPropagation)
                     .on_click((_e, cx) => {
@@ -531,6 +547,11 @@ export function renderDetailDiffPane(pane, {
                     .text_color(reviewed ? p.teal : p.subtext)
                     .font_semibold()
                     .cursor_pointer()
+                    .tooltip(
+                      reviewed
+                        ? `Mark file unreviewed${revKey ? ` (${revKey})` : ""}`
+                        : `Mark reviewed and advance to next unreviewed file${revNextKey ? ` (${revNextKey})` : ""}`,
+                    )
                     .hover((s) => s.bg(withAlpha(p.teal, "34")).text_color(p.teal))
                     .on_mouse_down("left", stopPropagation)
                     .on_click((_e, cx) =>

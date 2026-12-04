@@ -52,6 +52,7 @@ export function renderInlineComposer(pane, keyPrefix, ui) {
             .id(`comp-cancel-x-${keyPrefix}`)
             .text_color(p.dim)
             .cursor_pointer()
+            .tooltip("Cancel comment (Esc)")
             .hover((s) => s.text_color(p.text))
             .on_click((_e, cx) => pane.closeComposer(cx))
             .child("Esc"),
@@ -88,6 +89,7 @@ export function renderInlineComposer(pane, keyPrefix, ui) {
             .font_family(mono)
             .text_size(10.5)
             .font_semibold()
+            .tooltip("Save as draft review comment (Enter)")
             .when(canSave, (el) => el.cursor_pointer())
             .on_click((_e, cx) => pane.saveInlineComment(cx))
             .child("Add Draft"),
@@ -161,6 +163,7 @@ export function renderThreadCard(pane, thread, scopePrefix, ui) {
                 .rounded(3)
                 .text_color(p.mauve)
                 .cursor_pointer()
+                .tooltip("Reply to this review thread")
                 .hover((s) => s.bg(withAlpha(p.mauve, "20")))
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) =>
@@ -189,6 +192,7 @@ export function renderThreadCard(pane, thread, scopePrefix, ui) {
                   .rounded(3)
                   .text_color(p.green)
                   .cursor_pointer()
+                  .tooltip("Mark review thread resolved")
                   .hover((s) => s.bg(withAlpha(p.green, "20")))
                   .on_mouse_down("left", stopPropagation)
                   .on_click((_e, cx) => pane.setThreadStatus(thread.id, "resolved", cx))
@@ -206,6 +210,7 @@ export function renderThreadCard(pane, thread, scopePrefix, ui) {
                 .rounded(3)
                 .text_color(p.dim)
                 .cursor_pointer()
+                .tooltip("Delete review thread")
                 .hover((s) => s.bg(p.hover).text_color(p.red))
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) => pane.deleteThread(thread.id, cx))

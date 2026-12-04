@@ -3,6 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
   extractDiffHunkInfo,
+  formatKeyLabel,
   formatRelativeTime,
   isFileReviewed,
   parseDiffLines,
@@ -39,6 +40,9 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
 
   const checkIcon = file.staged ? "check-square" : file.partiallyStaged ? "minus-square" : "square";
   const checkColor = file.staged ? p.green : file.partiallyStaged ? p.yellow : p.dim;
+  const stageKey = formatKeyLabel(pane.keyMap.stage);
+  const revKey = formatKeyLabel(pane.keyMap.reviewed);
+  const editKey = formatKeyLabel(pane.keyMap.edit);
 
   return v_flex()
     .id(`fitem-${diffKey}`)
@@ -83,6 +87,7 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
                 .justify_center()
                 .rounded(3)
                 .text_color(checkColor)
+                .tooltip(`${file.staged ? "Unstage file" : "Stage file"}${stageKey ? ` (${stageKey})` : ""}`)
                 .hover((s) => s.bg(p.surface0).text_color(p.green))
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) => {
@@ -162,6 +167,7 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
                 .text_color(reviewed ? p.teal : p.dim)
                 .when(reviewed, (el) => el.bg(withAlpha(p.teal, "22")))
                 .cursor_pointer()
+                .tooltip(`${reviewed ? "Mark file unreviewed" : "Mark file reviewed"}${revKey ? ` (${revKey})` : ""}`)
                 .hover((s) => s.bg(p.surface0).text_color(p.teal))
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) => {
@@ -180,6 +186,7 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
                 .rounded(3)
                 .text_color(p.dim)
                 .cursor_pointer()
+                .tooltip(`Open in floating editor${editKey ? ` (${editKey})` : ""}`)
                 .hover((s) => s.bg(p.surface0).text_color(p.teal))
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) => {
@@ -207,6 +214,7 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
                 .rounded(3)
                 .text_color(p.dim)
                 .cursor_pointer()
+                .tooltip("Add review comment on this file")
                 .hover((s) => s.bg(p.surface0).text_color(p.mauve))
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) => {
@@ -282,6 +290,7 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
                     .id(`toggle-full-${diffKey}`)
                     .text_color(p.teal)
                     .cursor_pointer()
+                    .tooltip(forceFull ? "Switch back to topic diff hunk" : "Load full Git diff for this file")
                     .hover((s) => s.text_color(p.mauve))
                     .on_mouse_down("left", stopPropagation)
                     .on_click((_e, cx) => pane.toggleForceFullDiff(diffKey, file.path, cx))
@@ -333,6 +342,7 @@ export function renderTopicGroupCard(pane, group, topicIndex, ui) {
       ? "minus-square"
       : "square";
   const checkColor = group.staged ? p.green : group.partiallyStaged ? p.yellow : p.dim;
+  const stageKey = formatKeyLabel(pane.keyMap.stage);
 
   return v_flex()
     .id(`topic-card-${group.id}`)
@@ -386,6 +396,7 @@ export function renderTopicGroupCard(pane, group, topicIndex, ui) {
                 .justify_center()
                 .rounded(4)
                 .text_color(checkColor)
+                .tooltip(`${group.staged ? "Unstage all files in topic" : "Stage all files in topic"}${stageKey ? ` (${stageKey})` : ""}`)
                 .hover((s) => s.bg(p.surface0).text_color(p.green))
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) => {
@@ -462,6 +473,7 @@ export function renderTopicGroupCard(pane, group, topicIndex, ui) {
                 .rounded(3)
                 .text_color(p.dim)
                 .cursor_pointer()
+                .tooltip("Add review comment on this topic")
                 .hover((s) => s.bg(p.surface0).text_color(p.mauve))
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) => {
@@ -482,6 +494,7 @@ export function renderTopicGroupCard(pane, group, topicIndex, ui) {
                   .rounded(3)
                   .text_color(p.dim)
                   .cursor_pointer()
+                  .tooltip("Remove topic (files move to Unattributed)")
                   .hover((s) => s.bg(p.surface0).text_color(p.red))
                   .on_mouse_down("left", stopPropagation)
                   .on_click((_e, cx) => {
@@ -563,6 +576,7 @@ export function renderTopicGroupCard(pane, group, topicIndex, ui) {
                         .text_size(9.5)
                         .text_color(p.mauve)
                         .cursor_pointer()
+                        .tooltip("Create a Change Topic from these unattributed files")
                         .hover((s) => s.bg(withAlpha(p.mauve, "33")))
                         .on_mouse_down("left", stopPropagation)
                         .on_click(() =>

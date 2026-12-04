@@ -71,6 +71,7 @@ export function renderDetailOutline(pane, {
               .border_color(reviewed ? withAlpha(p.teal, "66") : p.border)
               .bg(reviewed ? withAlpha(p.teal, "24") : "#00000000")
               .text_color(reviewed ? p.teal : p.dim)
+              .tooltip(reviewed ? "Mark file unreviewed" : "Mark file reviewed")
               .hover((s) => s.border_color(p.teal).text_color(p.teal))
               .on_mouse_down("left", stopPropagation)
               .on_click((_e, cx) => {

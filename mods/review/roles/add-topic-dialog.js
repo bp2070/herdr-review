@@ -253,6 +253,7 @@ export class AddTopicDialogController {
               .rounded(5)
               .text_color(p.dim)
               .cursor_pointer()
+              .tooltip("Close (Esc)")
               .hover((s) => s.bg(p.hover).text_color(p.text))
               .on_mouse_down("left", stop)
               .on_click(() => {

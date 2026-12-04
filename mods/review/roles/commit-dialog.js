@@ -259,6 +259,7 @@ export class CommitDialogController {
               .rounded(5)
               .text_color(p.dim)
               .cursor_pointer()
+              .tooltip("Close (Esc)")
               .hover((s) => s.bg(p.hover).text_color(p.text))
               .on_mouse_down("left", stop)
               .on_click(() => {
@@ -360,6 +361,7 @@ export class CommitDialogController {
                         .text_size(10)
                         .text_color(p.mauve)
                         .cursor_pointer()
+                        .tooltip("Restore suggested commit message")
                         .hover((s) => s.text_color(p.text))
                         .on_mouse_down("left", stop)
                         .on_click((_e, cx) => this.resetDialogSuggested(cx))

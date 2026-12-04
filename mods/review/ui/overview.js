@@ -37,6 +37,7 @@ export function renderOverviewCard(pane, counts, ui) {
         .justify_between()
         .gap(6)
         .cursor_pointer()
+        .tooltip(pane.overviewExpanded ? "Collapse summary" : "Expand summary")
         .on_click((_e, cx) => {
           pane.overviewExpanded = !pane.overviewExpanded;
           cx.notify();
@@ -150,6 +151,7 @@ export function renderReviewDispatchBar(pane, counts, spaceId, ui) {
               .bg(p.mantle)
               .text_color(p.mauve)
               .cursor_pointer()
+              .tooltip("Switch target agent for review dispatch")
               .hover((s) => s.border_color(p.mauve))
               .on_mouse_down("left", stopPropagation)
               .on_click((_e, cx) => pane.cycleTargetAgent(spaceId, cx))
@@ -177,6 +179,7 @@ export function renderReviewDispatchBar(pane, counts, spaceId, ui) {
                 .border_color(p.border)
                 .text_color(copiedRecently ? p.green : p.subtext)
                 .cursor_pointer()
+                .tooltip("Copy formatted review comments to clipboard")
                 .hover((s) => s.bg(p.hover).text_color(p.text))
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) => pane.copyReviewPrompt(cx))
@@ -195,6 +198,7 @@ export function renderReviewDispatchBar(pane, counts, spaceId, ui) {
                 .text_color(p.mauveFg)
                 .font_semibold()
                 .cursor_pointer()
+                .tooltip("Promote draft comments to Open and send to agent")
                 .hover((s) => s.opacity(0.9))
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) => pane.submitReviewToAgent(cx))
