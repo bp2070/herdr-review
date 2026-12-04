@@ -54,24 +54,24 @@ Files already under 250 lines:
 
 Establish mechanical baselines before moving any code so extraction regressions surface immediately.
 
-- [ ] **Capture the `mods/review/model.js` public API surface**
-  - Status: Todo
+- [x] **Capture the `mods/review/model.js` public API surface**
+  - Status: Complete — `test/model-api.test.js` locks the 73-symbol barrel contract.
   - Scope: Add a barrel API-surface test asserting every current named export of `mods/review/model.js` (currently 73 exports) remains present after the Phase 2 split.
 
-- [ ] **Inventory every `git` invocation as read or write**
-  - Status: Todo
+- [x] **Inventory every `git` invocation as read or write**
+  - Status: Complete — audited `src/`, extension, and pane calls; `test/keys.test.js` enforces the current Node/extension read-runner boundary. Pane read calls remain a Phase 3.1 extraction target.
   - Scope: Audit all `git` calls across `src/review-store.js`, `extensions/herdr-review/index.ts`, and `mods/review/main.js` (including `rev-parse` calls in `resolveGitPaths` and `mods/review/main.js:1412-1413`, dialog calls in `submitTopicDialog` / `submitCommitDialog`, and `check-ignore` in the extension) to ensure every read-only call will go through a `GIT_READ_ARGS`-prefixed runner.
 
-- [ ] **Add store & CLI characterization tests**
-  - Status: Todo
+- [x] **Add store & CLI characterization tests**
+  - Status: Complete — covers auto-pruning, non-Git failures, `upsert-json` / `reply-json`, and overlapping mutations.
   - Scope: Cover current `src/review-store.js` and `bin/herdr-review.mjs` edge cases (including `readReviewState` auto-pruning, non-Git directory errors, and `upsert-json`/`reply-json` behavior) before refactoring Phase 1. Avoid locking in the legacy `HERDR_AGENT`-first CLI precedence that Phase 1 intentionally standardizes.
 
 ---
 
 ### Phase 1 — Node Store, CLI & Pi Extension Deduplication
 
-- [ ] **Extract Git context helpers & single read-only Git runner from `src/review-store.js`**
-  - Status: Todo
+- [x] **Extract Git context helpers & single read-only Git runner from `src/review-store.js`**
+  - Status: Complete — shared helpers live in `src/git-context.js`; all Node/extension read calls use `runGitRead`.
   - Target: `src/git-context.js` (~160 lines)
   - Scope: Move `safeRealpath`, `resolveRepoRelativePath`, `resolveGitPaths`, `captureAutoDiffHunk`, `readHeadSha`, `readDirtyPathsSet`, plus a shared `isPathIgnored` / `resolveTrackedGitTarget` helper and unified `detectAgentName(explicit, { fallback })`.
   - Acceptance:
@@ -80,8 +80,8 @@ Establish mechanical baselines before moving any code so extraction regressions 
     - Have `pruneOrClearReviewState` reuse `readDirtyPathsSet` instead of duplicating `execFileSync`.
     - Standardize `detectAgentName` precedence (`explicit` → `PI_SUBAGENT_NAME` → `PI_AGENT_NAME` → `HERDR_AGENT` → `PI_*` → `CLAUDECODE` → `fallback`, with `"pi"` for the extension and `"agent"` for the CLI) so a Pi subagent running inside a Herdr terminal is not shadowed by an inherited `HERDR_AGENT`.
 
-- [ ] **Slim down `src/review-store.js` with a serialized `mutateReviewStore` boundary**
-  - Status: Todo
+- [x] **Slim down `src/review-store.js` with a serialized `mutateReviewStore` boundary**
+  - Status: Complete — all Node mutations use the queued optimistic-CAS store boundary; concurrency regression coverage is in `test/review-cli.test.js`.
   - Target: `src/review-store.js` (~210 lines)
   - Scope: Route **every** read-modify-write path in `src/review-store.js`—`upsertReviewTopics`, `removeReviewTopic`, `addReviewComment`, `updateReviewThreadStatus`, `deleteReviewThread`, `pruneOrClearReviewState`, and the auto-prune write inside `readReviewState` (`src/review-store.js:189`)—through `mutateReviewStore` so no background read or concurrent mutation can bypass serialization.
   - Acceptance:
@@ -90,14 +90,14 @@ Establish mechanical baselines before moving any code so extraction regressions 
     - Extract a shared `replyToReviewThreads` batch helper in `src/review-store.js` (returning `{ updatedIds }`) so both `bin/herdr-review.mjs` (`reply-json`) and `extensions/herdr-review/tools.ts` share identical multi-reply behavior.
     - Add a regression test for overlapping topic/comment mutations on the same `reviewFile`.
 
-- [ ] **Unify agent detection in `bin/herdr-review.mjs`**
-  - Status: Todo
+- [x] **Unify agent detection in `bin/herdr-review.mjs`**
+  - Status: Complete — CLI uses `detectAgentName(..., { fallback: "agent" })` while the extension uses the `pi` fallback.
   - Target: `bin/herdr-review.mjs` (~195 lines)
   - Scope: Replace local `detectDefaultAgent` with `detectAgentName(explicit, { fallback: "agent" })` from `src/git-context.js`.
   - Notes: Keep `upsert-json` and `reply-json` subcommands intact for backwards compatibility with external CLI callers (evaluate deprecation separately).
 
-- [ ] **Split `extensions/herdr-review/index.ts` and call store directly**
-  - Status: Todo
+- [x] **Split `extensions/herdr-review/index.ts` and call store directly**
+  - Status: Complete — schemas, tools, guards, and thin entrypoint are separated; `pi --no-extensions -e ./extensions/herdr-review/index.ts --help` verifies jiti module resolution.
   - Targets:
     - `extensions/herdr-review/schemas.ts` (~150 lines) — TypeBox parameter schemas
     - `extensions/herdr-review/tools.ts` (~240 lines) — `record_change_topics` & `review_threads` tool registrations and shared `renderResult`

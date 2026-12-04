@@ -32,6 +32,43 @@ test("Git context prefixes read calls and applies consistent agent precedence", 
   }
 });
 
+test("store errors outside a Git repository", async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "herdr-review-non-git-"));
+  try {
+    await assert.rejects(readReviewState({ cwd }), /not a git repository/i);
+  } finally {
+    await fs.rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("readReviewState auto-prunes state after committed files become clean", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "herdr-review-autoprune-"));
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: root });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+    await fs.writeFile(path.join(root, "file.txt"), "one\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: root });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "init"], { cwd: root });
+    await fs.writeFile(path.join(root, "file.txt"), "two\n", "utf8");
+    await upsertReviewTopics({
+      cwd: root,
+      overview: "Update file.",
+      suggestedCommit: { subject: "feat: update file" },
+      topics: [{ title: "Update file", files: [{ filePath: "file.txt" }] }],
+    });
+    execFileSync("git", ["add", "file.txt"], { cwd: root });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "feat: update file"], { cwd: root });
+
+    const state = await readReviewState({ cwd: root });
+    assert.equal(state.doc.topics.length, 0);
+    assert.equal(state.doc.overview, null);
+    assert.equal(state.doc.suggestedCommit, null);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test("store serializes overlapping topic and comment mutations", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "herdr-review-concurrent-"));
   try {
@@ -136,6 +173,18 @@ test("herdr-review CLI stores multi-file topics, overview, suggested commits, an
     );
     assert.equal(replyOut.thread.status, "addressed");
     assert.equal(replyOut.thread.messages.length, 2);
+
+    const replyJsonOut = JSON.parse(
+      execFileSync(process.execPath, [cliPath, "reply-json"], {
+        input: JSON.stringify({
+          cwd: mainRepo,
+          agentName: "pi",
+          replies: [{ threadId: userThread.thread.id, body: "Verified through the JSON compatibility command." }],
+        }),
+        encoding: "utf8",
+      }),
+    );
+    assert.deepEqual(replyJsonOut.updatedIds, [userThread.thread.id]);
 
     const statusMain = execFileSync("git", ["status", "--porcelain=v1"], { cwd: mainRepo, encoding: "utf8" }).trim();
     assert.equal(statusMain, "M src/poller.ts\n M src/types.ts");

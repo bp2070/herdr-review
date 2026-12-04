@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -31,11 +32,22 @@ test("mod.json, keys.json, and package.json follow Herdr Review and Pi package c
   assert.deepEqual(pkgJson.pi?.extensions, ["./extensions/herdr-review/index.ts"]);
   assert.equal(pkgJson.dependencies, undefined);
 
-  const extSource = await fs.readFile(
-    path.join(repoDir, "extensions", "herdr-review", "index.ts"),
-    "utf8",
-  );
-  assert.ok(extSource.includes('name: "record_change_topics"'));
-  assert.ok(extSource.includes('name: "review_threads"'));
+  const extensionDir = path.join(repoDir, "extensions", "herdr-review");
+  const extSource = await fs.readFile(path.join(extensionDir, "index.ts"), "utf8");
+  const toolSource = await fs.readFile(path.join(extensionDir, "tools.ts"), "utf8");
+  assert.ok(toolSource.includes('name: "record_change_topics"'));
+  assert.ok(toolSource.includes('name: "review_threads"'));
   assert.ok(extSource.includes('registerCommand("git-review"'));
+});
+
+test("read-only Git calls in src and extension code go through runGitRead", () => {
+  const gitContext = fsSync.readFileSync(path.join(repoDir, "src", "git-context.js"), "utf8");
+  const consumers = [
+    path.join(repoDir, "src", "review-store.js"),
+    path.join(repoDir, "extensions", "herdr-review", "index.ts"),
+  ].map((file) => fsSync.readFileSync(file, "utf8")).join("\n");
+  assert.match(gitContext, /function runGitRead\(args, options = \{\}\)/);
+  assert.match(gitContext, /\[\.\.\.GIT_READ_ARGS, \.\.\.args\]/);
+  assert.doesNotMatch(consumers, /execFileSync\(\s*["']git["']/);
+  assert.doesNotMatch(consumers, /exec\(\s*["']git["']/);
 });
