@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  addComment,
   addCommentToDocument,
   emptyReviewDocument,
   deleteThreadFromDocument,
@@ -82,6 +83,24 @@ function pruneDocument(raw, dirtyPaths, headSha) {
   return pruneCleanStateInDocument(raw, dirtyPaths, { dropResolvedThreads: true, headSha });
 }
 
+function isReviewDocStale(doc, dirtyPaths, headSha) {
+  if (!dirtyPaths) return false;
+  const headChanged = Boolean(headSha && doc.headSha && headSha !== doc.headSha);
+  const hasCleanTopicFiles = doc.topics.some((topic) =>
+    topic.files.some((file) => !dirtyPaths.has(file.filePath)),
+  );
+  const hasStaleEmptyState =
+    dirtyPaths.size === 0 &&
+    Boolean(
+      doc.headSha ||
+        doc.overview ||
+        doc.suggestedCommit ||
+        doc.topics.length ||
+        doc.threads.some((thread) => thread.status === "resolved"),
+    );
+  return headChanged || hasCleanTopicFiles || hasStaleEmptyState;
+}
+
 export async function readReviewState({ cwd = process.cwd() } = {}) {
   const { repoRoot, gitDir, reviewFile } = resolveGitPaths(cwd);
   const raw = await readTextIfExists(reviewFile);
@@ -91,25 +110,16 @@ export async function readReviewState({ cwd = process.cwd() } = {}) {
   if (!raw.trim()) return { repoRoot, gitDir, reviewFile, headSha, dirtyFiles, doc: emptyReviewDocument() };
 
   const doc = parseReviewDocument(raw);
-  const headChanged = Boolean(headSha && doc.headSha && headSha !== doc.headSha);
-  const hasCleanTopicFiles = Boolean(dirtyPaths && doc.topics.some((topic) => topic.files.some((file) => !dirtyPaths.has(file.filePath))));
-  const hasStaleEmptyState = Boolean(
-    dirtyPaths?.size === 0 &&
-      (doc.headSha || doc.overview || doc.suggestedCommit || doc.topics.length || doc.threads.some((thread) => thread.status === "resolved")),
-  );
-  if (!dirtyPaths || (!headChanged && !hasCleanTopicFiles && !hasStaleEmptyState)) {
+  if (!isReviewDocStale(doc, dirtyPaths, headSha)) {
     return { repoRoot, gitDir, reviewFile, headSha, dirtyFiles, doc };
   }
 
   const pruned = await mutateReviewStore(reviewFile, async (current) => {
     // Re-check staleness after waiting for earlier mutations; never call readReviewState in this queue.
     const currentDoc = parseReviewDocument(current);
-    const changed = Boolean(
-      (headSha && currentDoc.headSha && headSha !== currentDoc.headSha) ||
-        currentDoc.topics.some((topic) => topic.files.some((file) => !dirtyPaths.has(file.filePath))) ||
-        (dirtyPaths.size === 0 && (currentDoc.headSha || currentDoc.overview || currentDoc.suggestedCommit || currentDoc.topics.length)),
-    );
-    if (!changed) return { write: false, doc: currentDoc, text: current };
+    if (!isReviewDocStale(currentDoc, dirtyPaths, headSha)) {
+      return { write: false, doc: currentDoc, text: current };
+    }
     const result = pruneDocument(current, dirtyPaths, headSha);
     return { write: true, ...result };
   });
@@ -198,12 +208,30 @@ export async function deleteReviewThread({ cwd = process.cwd(), threadId } = {})
 }
 
 export async function replyToReviewThreads({ cwd = process.cwd(), agentName = "pi", replies = [] } = {}) {
-  const updatedIds = [];
-  for (const reply of replies) {
-    const saved = await addReviewComment({ cwd, threadId: reply.threadId, author: agentName, role: "agent", body: reply.body, status: reply.status || "addressed" });
-    updatedIds.push(saved.thread.id);
-  }
-  return { updatedIds };
+  if (!Array.isArray(replies) || replies.length === 0) return { updatedIds: [] };
+  const { reviewFile } = resolveGitPaths(cwd);
+  const result = await mutateReviewStore(reviewFile, async (raw) => {
+    let doc = parseReviewDocument(raw);
+    const updatedIds = [];
+    const nowIso = new Date().toISOString();
+    for (const reply of replies) {
+      const saved = addComment(
+        doc,
+        {
+          threadId: reply.threadId,
+          author: agentName,
+          role: "agent",
+          body: reply.body,
+          status: reply.status || "addressed",
+        },
+        { nowIso, createId: () => `t-${randomUUID().slice(0, 8)}` },
+      );
+      doc = saved.doc;
+      updatedIds.push(saved.thread.id);
+    }
+    return { write: true, updatedIds, doc, text: serializeReviewDocument(doc) };
+  });
+  return { updatedIds: result.updatedIds };
 }
 
 export async function pruneOrClearReviewState({ cwd = process.cwd(), pruneClean = false } = {}) {

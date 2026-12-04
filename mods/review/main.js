@@ -8,20 +8,18 @@ import { CommitDialogController } from "./roles/commit-dialog.js";
 import { NvimBarController } from "./roles/nvim-bar.js";
 import { PaneController } from "./roles/pane.js";
 
+function resolveRole(p, overlayId) {
+  if (!overlayId) return "pane";
+  if (p.role === "add-topic" || p.role === "commit" || p.role === "nvim-bar") return p.role;
+  return "runner";
+}
+
 export default class GitReviewView extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.overlayId = p.overlay ?? null;
     this.controller = null;
-    this.role = this.overlayId
-      ? p.role === "add-topic"
-        ? "add-topic"
-        : p.role === "commit"
-          ? "commit"
-          : p.role === "nvim-bar"
-            ? "nvim-bar"
-            : "runner"
-      : "pane";
+    this.role = resolveRole(p, this.overlayId);
 
     if (this.role === "runner") {
       if (!checking() && this.overlayId) {

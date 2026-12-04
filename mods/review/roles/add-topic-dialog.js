@@ -187,11 +187,6 @@ export class AddTopicDialogController {
         );
 
         this.savedExpandTopicId = saved.upserted[0]?.id ?? null;
-        setShared(SHARED_BUMP_KEY, {
-          at: Date.now(),
-          expandTopicId: this.savedExpandTopicId,
-          restoreFocusPane: this.previousPane || null,
-        });
         if (this.overlayId) closeOverlay(this.overlayId);
       } catch (err) {
         this.dialogError = String(err?.message ?? err);

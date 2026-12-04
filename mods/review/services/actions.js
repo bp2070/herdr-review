@@ -170,7 +170,7 @@ export function openInFloatingNvim(pane, filePath, line = 1, { topicTitle = "", 
 
   cx.spawn(async (cx) => {
     try {
-      const isWindows = on == null && app()?.platform === "windows";
+      const isWindows = !on && app()?.platform === "windows";
       const editorArgv = buildEditorLaunchArgv({
         filePath,
         line: targetLine,

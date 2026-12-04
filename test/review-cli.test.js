@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { addReviewComment, readReviewState, upsertReviewTopics } from "../src/review-store.js";
+import { addReviewComment, readReviewState, updateReviewThreadStatus, upsertReviewTopics } from "../src/review-store.js";
 import { detectAgentName, runGitRead } from "../src/git-context.js";
 
 const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -64,6 +64,12 @@ test("readReviewState auto-prunes state after committed files become clean", asy
     assert.equal(state.doc.topics.length, 0);
     assert.equal(state.doc.overview, null);
     assert.equal(state.doc.suggestedCommit, null);
+
+    // A clean repo with only a resolved thread remaining must also auto-prune on readReviewState
+    const added = await addReviewComment({ cwd: root, filePath: "file.txt", body: "Resolved note", author: "you", role: "user" });
+    await updateReviewThreadStatus({ cwd: root, threadId: added.thread.id, status: "resolved" });
+    const afterResolvedOnly = await readReviewState({ cwd: root });
+    assert.equal(afterResolvedOnly.doc.threads.length, 0);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

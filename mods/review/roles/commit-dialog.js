@@ -170,10 +170,6 @@ export class CommitDialogController {
           body: subject,
           level: "success",
         });
-        setShared(SHARED_BUMP_KEY, {
-          at: Date.now(),
-          restoreFocusPane: this.previousPane || null,
-        });
         if (this.overlayId) closeOverlay(this.overlayId);
       } catch (err) {
         this.dlgError = String(err?.message ?? err);
