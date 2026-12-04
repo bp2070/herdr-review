@@ -1,95 +1,18 @@
-import { execFileSync } from "node:child_process";
-import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 
-const extDir = path.dirname(fileURLToPath(import.meta.url));
-const cliPath = path.resolve(extDir, "..", "..", "bin", "herdr-review.mjs");
-
-function runCliJson(args: string[], stdinPayload?: unknown): any {
-  const out = execFileSync("node", [cliPath, ...args], {
-    input: stdinPayload !== undefined ? JSON.stringify(stdinPayload) : undefined,
-    encoding: "utf8",
-    stdio: [stdinPayload !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
-  });
-  return JSON.parse(out);
-}
-
-function safeRealpath(targetPath: string): string {
-  const resolved = path.resolve(targetPath);
-  try {
-    return fs.realpathSync.native(resolved);
-  } catch {
-    const parent = path.dirname(resolved);
-    if (parent !== resolved) {
-      return path.join(safeRealpath(parent), path.basename(resolved));
-    }
-    return resolved;
-  }
-}
-
-function resolveTrackedGitTarget(rawPath: string, baseCwd: string): { repoRoot: string; filePath: string } | null {
-  if (!rawPath || typeof rawPath !== "string") return null;
-  const absCandidate = path.isAbsolute(rawPath) ? rawPath : path.resolve(baseCwd, rawPath);
-  const startDir = path.dirname(absCandidate);
-
-  try {
-    const repoRootRaw = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd: startDir,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    const realRoot = safeRealpath(repoRootRaw);
-    const realTarget = safeRealpath(absCandidate);
-    const rel = path.relative(realRoot, realTarget).replace(/\\/g, "/");
-    if (!rel || rel.startsWith("..") || rel.startsWith(".git/") || rel === ".git") return null;
-
-    try {
-      execFileSync("git", ["check-ignore", "-q", "--", rel], {
-        cwd: realRoot,
-        stdio: ["ignore", "ignore", "ignore"],
-      });
-      return null;
-    } catch {
-      // Exit code 1 => not ignored
-    }
-
-    return { repoRoot: realRoot, filePath: rel };
-  } catch {
-    return null;
-  }
-}
-
-function hasDirtyFiles(repoRoot: string): boolean {
-  try {
-    const out = execFileSync(
-      "git",
-      [
-        "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "diff.autoRefreshIndex=false",
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=all",
-      ],
-      {
-        cwd: repoRoot,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    );
-    return out.length > 0;
-  } catch {
-    return false;
-  }
-}
+import {
+  pruneOrClearReviewState,
+  readReviewState,
+  removeReviewTopic,
+  replyToReviewThreads,
+  updateReviewThreadStatus,
+  upsertReviewTopics,
+} from "../../src/review-store.js";
+import { detectAgentName, hasDirtyFiles, resolveTrackedGitTarget } from "../../src/git-context.js";
 
 const TopicFileSchema = Type.Object({
   filePath: Type.String({
@@ -229,14 +152,6 @@ export const ReviewThreadsParams = Type.Object({
   ),
 });
 
-function detectAgentName(explicit?: string): string {
-  if (explicit && explicit.trim()) return explicit.trim();
-  if (process.env.PI_SUBAGENT_NAME) return process.env.PI_SUBAGENT_NAME;
-  if (process.env.PI_AGENT_NAME) return process.env.PI_AGENT_NAME;
-  if (process.env.HERDR_AGENT) return process.env.HERDR_AGENT;
-  return "pi";
-}
-
 export default function herdrGitReviewExtension(pi: ExtensionAPI) {
   const unattributedEdits = new Map<string, { repoRoot: string; filePath: string }>();
   const touchedReposThisRun = new Set<string>();
@@ -279,7 +194,7 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
       const cwd = ctx.cwd;
 
       if (action === "list") {
-        const res = runCliJson(["list", "--cwd", cwd, "--json"]);
+        const res = await readReviewState({ cwd });
         const lines: string[] = [];
         if (res.doc.overview?.text) {
           lines.push(`Overview: ${res.doc.overview.text}`);
@@ -303,7 +218,7 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
 
       if (action === "remove") {
         if (!params.id) throw new Error("`id` is required when action is 'remove'.");
-        const res = runCliJson(["remove", "--cwd", cwd, "--id", params.id, "--json"]);
+        const res = await removeReviewTopic({ cwd, id: params.id });
         return {
           content: [{ type: "text", text: `Removed ${res.removed} topic(s) (${res.doc.topics.length} remaining).` }],
           details: { action: "remove", totalTopics: res.doc.topics.length },
@@ -311,8 +226,7 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
       }
 
       if (action === "clear") {
-        const extra = params.pruneClean ? ["--prune-clean"] : [];
-        const res = runCliJson(["clear", "--cwd", cwd, ...extra, "--json"]);
+        const res = await pruneOrClearReviewState({ cwd, pruneClean: Boolean(params.pruneClean) });
         return {
           content: [
             {
@@ -343,13 +257,13 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
         effectiveCwd = path.dirname(firstAbsFile);
       }
 
-      const saved = runCliJson(["upsert-json"], {
+      const saved = await upsertReviewTopics({
         cwd: effectiveCwd,
         topics: resolvedTopics,
         overview: params.overview,
         suggestedCommit: params.suggestedCommit,
         replaceAll: Boolean(params.replaceAll),
-        agentName: detectAgentName(params.agentName),
+        agentName: detectAgentName(params.agentName, { fallback: "pi" }),
         autoHunk: true,
       });
 
@@ -447,7 +361,7 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
 
       const cwd = ctx.cwd;
       if (params.action === "list") {
-        const res = runCliJson(["list", "--cwd", cwd, "--json"]);
+        const res = await readReviewState({ cwd });
         const active = res.doc.threads.filter((t: any) => t.status !== "resolved");
         if (active.length === 0) {
           return {
@@ -468,7 +382,7 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
 
       if (params.action === "resolve") {
         if (!params.threadId) throw new Error("`threadId` is required when action is 'resolve'.");
-        const res = runCliJson(["reply", "--cwd", cwd, "--thread", params.threadId, "--status", "resolved", "--json"]);
+        const res = await updateReviewThreadStatus({ cwd, threadId: params.threadId, status: "resolved" });
         return {
           content: [
             {
@@ -491,11 +405,7 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
         throw new Error("Provide `replies` (or `threadId` + `body`) when action is 'reply'.");
       }
 
-      const res = runCliJson(["reply-json"], {
-        cwd,
-        agentName: detectAgentName(),
-        replies,
-      });
+      const res = await replyToReviewThreads({ cwd, agentName: detectAgentName(undefined, { fallback: "pi" }), replies });
 
       return {
         content: [
@@ -533,7 +443,7 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
 
   pi.on("before_agent_start", async (event, ctx) => {
     try {
-      const state = runCliJson(["list", "--cwd", ctx.cwd, "--json"]);
+      const state = await readReviewState({ cwd: ctx.cwd });
       // Keep the system prompt section static so prompt prefix caching is never invalidated.
       event.systemPromptOptions.sections.herdr_git_review =
         "Keep Herdr Review updated via `record_change_topics` (or `tools.record_change_topics` in `codemode`): provide a concise high-level `overview`, group related edits into logical `topics`, and set `suggestedCommit`. Use `review_threads` to inspect or reply to open review threads.";
@@ -612,7 +522,7 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
     for (const repoRoot of touchedReposThisRun) {
       if (!hasDirtyFiles(repoRoot)) continue;
       try {
-        const state = runCliJson(["list", "--cwd", repoRoot, "--json"]);
+        const state = await readReviewState({ cwd: repoRoot });
         if (!state.doc?.overview?.text) missingOverview = true;
         if (!state.doc?.suggestedCommit?.subject) missingCommit = true;
       } catch {
@@ -649,7 +559,7 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
       const sub = (args || "list").trim().toLowerCase();
       try {
         if (sub === "prune") {
-          const res = runCliJson(["clear", "--cwd", ctx.cwd, "--prune-clean", "--json"]);
+          const res = await pruneOrClearReviewState({ cwd: ctx.cwd, pruneClean: true });
           ctx.ui.notify(
             `Pruned clean review items (${res.doc.topics.length} topics, ${res.doc.threads.length} threads remaining).`,
             "info",
@@ -657,11 +567,11 @@ export default function herdrGitReviewExtension(pi: ExtensionAPI) {
           return;
         }
         if (sub === "clear") {
-          runCliJson(["clear", "--cwd", ctx.cwd, "--json"]);
+          await pruneOrClearReviewState({ cwd: ctx.cwd });
           ctx.ui.notify("Cleared all topics, threads, overview, and suggested commit.", "info");
           return;
         }
-        const { doc } = runCliJson(["list", "--cwd", ctx.cwd, "--json"]);
+        const { doc } = await readReviewState({ cwd: ctx.cwd });
         const lines: string[] = [];
         if (doc.overview?.text) {
           lines.push(`Overview: ${doc.overview.text}`);

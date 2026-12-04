@@ -5,10 +5,55 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { addReviewComment } from "../src/review-store.js";
+import { addReviewComment, readReviewState, upsertReviewTopics } from "../src/review-store.js";
+import { detectAgentName, runGitRead } from "../src/git-context.js";
 
 const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cliPath = path.join(repoDir, "bin", "herdr-review.mjs");
+
+test("Git context prefixes read calls and applies consistent agent precedence", () => {
+  const previous = { ...process.env };
+  try {
+    process.env.HERDR_AGENT = "herdr";
+    process.env.PI_AGENT_NAME = "pi-parent";
+    process.env.PI_SUBAGENT_NAME = "pi-child";
+    assert.equal(detectAgentName("explicit", { fallback: "agent" }), "explicit");
+    assert.equal(detectAgentName(undefined, { fallback: "agent" }), "pi-child");
+    delete process.env.PI_SUBAGENT_NAME;
+    assert.equal(detectAgentName(undefined, { fallback: "agent" }), "pi-parent");
+    delete process.env.PI_AGENT_NAME;
+    assert.equal(detectAgentName(undefined, { fallback: "agent" }), "herdr");
+    assert.throws(() => runGitRead(["status"], { cwd: path.join(os.tmpdir(), "not-a-repo") }));
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in previous)) delete process.env[key];
+    }
+    Object.assign(process.env, previous);
+  }
+});
+
+test("store serializes overlapping topic and comment mutations", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "herdr-review-concurrent-"));
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: root });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+    await fs.writeFile(path.join(root, "file.txt"), "one\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: root });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "init"], { cwd: root });
+    await fs.writeFile(path.join(root, "file.txt"), "two\n", "utf8");
+
+    await Promise.all([
+      upsertReviewTopics({ cwd: root, topics: [{ title: "Track file", files: [{ filePath: "file.txt" }] }] }),
+      addReviewComment({ cwd: root, filePath: "file.txt", body: "Concurrent note", author: "you", role: "user" }),
+    ]);
+    const state = await readReviewState({ cwd: root });
+    assert.equal(state.doc.topics.length, 1);
+    assert.equal(state.doc.threads.length, 1);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 test("herdr-review CLI stores multi-file topics, overview, suggested commits, and thread replies in <git-dir>/herdr-review.json across worktrees", async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "herdr-git-review-test-"));

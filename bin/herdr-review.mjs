@@ -2,12 +2,14 @@
 import fs from "node:fs";
 import {
   addReviewComment,
+  replyToReviewThreads,
   pruneOrClearReviewState,
   readReviewState,
   removeReviewTopic,
   updateReviewThreadStatus,
   upsertReviewTopics,
 } from "../src/review-store.js";
+import { detectAgentName } from "../src/git-context.js";
 
 function usage() {
   return `Usage:
@@ -35,15 +37,6 @@ function parseArgs(argv) {
     }
   }
   return args;
-}
-
-function detectDefaultAgent() {
-  if (process.env.HERDR_AGENT) return process.env.HERDR_AGENT;
-  if (process.env.PI_SUBAGENT_NAME) return process.env.PI_SUBAGENT_NAME;
-  if (process.env.PI_AGENT_NAME) return process.env.PI_AGENT_NAME;
-  if (Object.keys(process.env).some((k) => k.startsWith("PI_"))) return "pi";
-  if (process.env.CLAUDECODE) return "claude";
-  return "agent";
 }
 
 async function main() {
@@ -76,7 +69,7 @@ async function main() {
       : [];
     const res = await upsertReviewTopics({
       cwd,
-      agentName: args.agent || detectDefaultAgent(),
+      agentName: detectAgentName(args.agent, { fallback: "agent" }),
       replaceAll: Boolean(args["replace-all"]),
       overview,
       suggestedCommit,
@@ -105,7 +98,7 @@ async function main() {
       overview: payload.overview,
       suggestedCommit: payload.suggestedCommit,
       replaceAll: Boolean(payload.replaceAll),
-      agentName: payload.agentName || detectDefaultAgent(),
+      agentName: detectAgentName(payload.agentName, { fallback: "agent" }),
       autoHunk: payload.autoHunk !== false,
     });
     process.stdout.write(`${JSON.stringify(res)}\n`);
@@ -115,20 +108,9 @@ async function main() {
   if (sub === "reply-json") {
     const payload = JSON.parse(fs.readFileSync(0, "utf8"));
     const targetCwd = payload.cwd || cwd;
-    const who = payload.agentName || detectDefaultAgent();
-    const updatedIds = [];
-    for (const r of payload.replies ?? []) {
-      const saved = await addReviewComment({
-        cwd: targetCwd,
-        threadId: r.threadId,
-        author: who,
-        role: "agent",
-        body: r.body,
-        status: r.status || "addressed",
-      });
-      updatedIds.push(saved.thread.id);
-    }
-    process.stdout.write(`${JSON.stringify({ updatedIds })}\n`);
+    const who = detectAgentName(payload.agentName, { fallback: "agent" });
+    const result = await replyToReviewThreads({ cwd: targetCwd, agentName: who, replies: payload.replies ?? [] });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
     return;
   }
 
@@ -142,7 +124,7 @@ async function main() {
     const res = await addReviewComment({
       cwd,
       threadId: args.thread || args.id,
-      author: args.agent || detectDefaultAgent(),
+      author: detectAgentName(args.agent, { fallback: "agent" }),
       role: "agent",
       body: args.body,
       status: args.status || "addressed",
