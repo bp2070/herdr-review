@@ -390,6 +390,43 @@ export function stageAllCommandArgs(files, hasHead) {
   return ["add", "-A"];
 }
 
+export function buildDiscardCommands(files, hasHead = true) {
+  if (!Array.isArray(files) || files.length === 0) return [];
+  const untrackedPaths = [];
+  const addedStagedPaths = [];
+  const checkoutHeadPaths = [];
+  const removeRenamedPaths = [];
+
+  for (const f of files) {
+    if (!f?.path) continue;
+    if (f.fresh) {
+      untrackedPaths.push(f.path);
+    } else if (f.status === "A" || !hasHead) {
+      addedStagedPaths.push(f.path);
+    } else if (f.status === "R" && f.origPath && f.origPath !== f.path) {
+      removeRenamedPaths.push(f.path);
+      checkoutHeadPaths.push(f.origPath);
+    } else {
+      checkoutHeadPaths.push(f.path);
+    }
+  }
+
+  const cmds = [];
+  if (removeRenamedPaths.length > 0) {
+    cmds.push(["rm", "-f", "--", ...new Set(removeRenamedPaths)]);
+  }
+  if (checkoutHeadPaths.length > 0 && hasHead) {
+    cmds.push(["checkout", "HEAD", "--", ...new Set(checkoutHeadPaths)]);
+  }
+  if (addedStagedPaths.length > 0) {
+    cmds.push(["rm", "-f", "--", ...new Set(addedStagedPaths)]);
+  }
+  if (untrackedPaths.length > 0) {
+    cmds.push(["clean", "-fd", "--", ...new Set(untrackedPaths)]);
+  }
+  return cmds;
+}
+
 export function countLines(text) {
   if (!text) return 0;
   const normalized = String(text).replace(/\r\n/g, "\n");
@@ -1493,6 +1530,50 @@ export function deriveCommitSuggestion({ files = [], topics = [], suggestedCommi
     subject: `Update ${names.join(", ")}${more}`,
     body: "",
   };
+}
+
+export function buildCompactNavItems({
+  topicGroups = [],
+  visibleFiles = [],
+  viewMode = "TOPIC",
+  expandedTopics = new Set(),
+} = {}) {
+  const items = [];
+  if (viewMode === "TOPIC") {
+    for (const group of topicGroups) {
+      items.push({
+        kind: "topic",
+        key: `topic::${group.id}`,
+        topicId: group.id,
+        group,
+      });
+      if (expandedTopics instanceof Set && expandedTopics.has(group.id)) {
+        for (const item of group.items) {
+          items.push({
+            kind: "file",
+            key: `item::${group.id}::${item.filePath}`,
+            topicId: group.id,
+            diffKey: `${group.id}::${item.filePath}`,
+            item,
+            file: item.gitFile,
+          });
+        }
+      }
+    }
+    return items;
+  }
+
+  for (const file of visibleFiles) {
+    items.push({
+      kind: "file",
+      key: `item::file::${file.path}`,
+      topicId: "file",
+      diffKey: `file::${file.path}`,
+      item: null,
+      file,
+    });
+  }
+  return items;
 }
 
 export function buildGitCommitCommands({ subject, body = "", hasStagedFiles = false } = {}) {

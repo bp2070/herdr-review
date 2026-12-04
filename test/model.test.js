@@ -4,7 +4,9 @@ import {
   UNATTRIBUTED_TOPIC_ID,
   addCommentToDocument,
   annotateFullFileHunks,
+  buildCompactNavItems,
   buildDetailFileList,
+  buildDiscardCommands,
   buildEditorLaunchArgv,
   buildFullFileDiffLines,
   buildGitCommitCommands,
@@ -620,4 +622,43 @@ test("Detail Mode helpers: resolveDetailMode, buildDetailFileList, hunk stepping
   assert.equal(posixArgv[1], "-lc");
   assert.equal(posixArgv[4], "src/app.ts");
   assert.equal(posixArgv[5], "17");
+
+  // buildCompactNavItems includes topics + expanded topic files, and omits collapsed topic children
+  const collapsedNav = buildCompactNavItems({
+    topicGroups: groups,
+    visibleFiles: files,
+    viewMode: "TOPIC",
+    expandedTopics: new Set(),
+  });
+  assert.deepEqual(
+    collapsedNav.map((n) => n.key),
+    ["topic::tpc-1", `topic::${UNATTRIBUTED_TOPIC_ID}`],
+  );
+  const expandedNav = buildCompactNavItems({
+    topicGroups: groups,
+    visibleFiles: files,
+    viewMode: "TOPIC",
+    expandedTopics: new Set(["tpc-1"]),
+  });
+  assert.deepEqual(
+    expandedNav.map((n) => n.key),
+    ["topic::tpc-1", "item::tpc-1::src/a.ts", `topic::${UNATTRIBUTED_TOPIC_ID}`],
+  );
+
+  // buildDiscardCommands handles modified, untracked, staged-added, and renamed files
+  const discardCmds = buildDiscardCommands(
+    [
+      { path: "src/mod.ts", status: "M", fresh: false },
+      { path: "src/new.ts", status: "A", fresh: true },
+      { path: "src/staged-new.ts", status: "A", fresh: false },
+      { path: "src/renamed.ts", origPath: "src/old.ts", status: "R", fresh: false },
+    ],
+    true,
+  );
+  assert.deepEqual(discardCmds, [
+    ["rm", "-f", "--", "src/renamed.ts"],
+    ["checkout", "HEAD", "--", "src/mod.ts", "src/old.ts"],
+    ["rm", "-f", "--", "src/staged-new.ts"],
+    ["clean", "-fd", "--", "src/new.ts"],
+  ]);
 });

@@ -43,7 +43,9 @@ import {
   UNATTRIBUTED_TOPIC_ID,
   addCommentToDocument,
   annotateFullFileHunks,
+  buildCompactNavItems,
   buildDetailFileList,
+  buildDiscardCommands,
   buildEditorLaunchArgv,
   buildFullFileDiffLines,
   buildGitCommitCommands,
@@ -1172,6 +1174,7 @@ export default class GitReviewView extends View {
     this.focusRetryPending = false;
     this.detailFocusPane = "FILES"; // "FILES" | "DIFF"
     this.detailSelectedKey = null;
+    this.compactSelectedKey = null;
     this.detailFocusedRowIdx = 0;
     this.openingNvim = false;
 
@@ -1199,6 +1202,7 @@ export default class GitReviewView extends View {
     this.loading = false;
     this.mutating = false;
     this.pendingRefresh = false;
+    this.pendingDiscard = null; // { label, files }
     this.error = null;
     this.actionError = null;
     this.watches = [];
@@ -1249,7 +1253,7 @@ export default class GitReviewView extends View {
         const raw = await nextCommand();
         const cmd = String(raw || "").split(".").pop();
         if (cmd === "focus") {
-          this.schedulePaneFocus(cx);
+          this.schedulePaneFocus(cx, { force: true });
           cx.notify();
         } else if (cmd === "refresh") {
           this.refresh(cx, true);
@@ -1270,6 +1274,10 @@ export default class GitReviewView extends View {
   async close() {
     if (this.role === "nvim-bar") {
       if (this.nvimPreviousPane) run("pane.focus", { pane: this.nvimPreviousPane });
+      setShared(SHARED_BUMP_KEY, {
+        at: Date.now(),
+        restoreFocusPane: this.nvimPreviousPane || null,
+      });
       run(`${MOD_NAME}.focus`);
       return;
     }
@@ -1654,19 +1662,22 @@ export default class GitReviewView extends View {
     };
   }
 
-  schedulePaneFocus(cx) {
-    if (checking() || this.focusRetryPending) return;
+  schedulePaneFocus(cx, { force = false } = {}) {
+    if (checking()) return;
+    if (this.focusRetryPending && !force) return;
     this.focusRetryPending = true;
     const tryFocus = () => {
       if (this.searchFocused || this.composerFocused) return;
-      const myPane = this.getMyPane(this.currentLocation());
-      if (myPane && !myPane.focused) return;
+      if (!force) {
+        const myPane = this.getMyPane(this.currentLocation());
+        if (myPane && !myPane.focused) return;
+      }
       if (!this.handle.is_focused()) {
         this.handle.focus();
       }
     };
     tryFocus();
-    cx.timer.after(40, () => {
+    cx.timer.after(45, () => {
       tryFocus();
       cx.timer.after(160, () => {
         this.focusRetryPending = false;
@@ -2002,6 +2013,45 @@ export default class GitReviewView extends View {
 
   toggleStageAll(cx) {
     this.runGitStageMutation(stageAllCommandArgs(this.files, this.hasHead), cx);
+  }
+
+  requestDiscard(label, files, cx) {
+    if (!this.root || !Array.isArray(files) || files.length === 0 || this.mutating) return;
+    this.pendingDiscard = { label, files };
+    cx.notify();
+  }
+
+  confirmDiscard(cx) {
+    if (!this.pendingDiscard || !this.root || this.mutating) return;
+    const { files } = this.pendingDiscard;
+    const cmds = buildDiscardCommands(files, this.hasHead);
+    this.pendingDiscard = null;
+    if (cmds.length === 0) {
+      cx.notify();
+      return;
+    }
+    const root = this.root;
+    const on = this.on;
+    this.mutating = true;
+    this.actionError = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        for (const args of cmds) {
+          const res = await exec("git", args, { cwd: root, on });
+          if (res.code !== 0) {
+            throw new Error((res.stderr || res.stdout || "git discard failed").trim());
+          }
+        }
+      } catch (err) {
+        this.actionError = String(err?.message ?? err);
+      } finally {
+        this.mutating = false;
+        this.refresh(cx, true);
+        cx.notify();
+      }
+    });
   }
 
   openAddTopicModal(initialPaths = []) {
@@ -2749,6 +2799,7 @@ export default class GitReviewView extends View {
     const activeFileThreads = item.threads.filter((t) => t.status !== "resolved");
     const loadedRows = fullDiffEntry && !fullDiffEntry.loading && !fullDiffEntry.error ? fullDiffEntry.rows : null;
     const reviewed = isFileReviewed(this.reviewDoc, file, loadedRows);
+    const isCompactSelected = this.compactSelectedKey === `item::${diffKey}`;
 
     const checkIcon = file.staged ? "check-square" : file.partiallyStaged ? "minus-square" : "square";
     const checkColor = file.staged ? p.green : file.partiallyStaged ? p.yellow : p.dim;
@@ -2758,8 +2809,12 @@ export default class GitReviewView extends View {
       .w_full()
       .rounded(5)
       .border_1()
-      .border_color(isDiffOpen ? p.input : p.border)
-      .bg(withAlpha(p.surface0, isDiffOpen ? "66" : "33"))
+      .border_color(isCompactSelected ? p.mauve : isDiffOpen ? p.input : p.border)
+      .bg(
+        isCompactSelected
+          ? withAlpha(p.mauve, "1c")
+          : withAlpha(p.surface0, isDiffOpen ? "66" : "33"),
+      )
       .child(
         h_flex()
           .id(`fitem-hdr-${diffKey}`)
@@ -2772,6 +2827,7 @@ export default class GitReviewView extends View {
           .hover((s) => s.bg(p.hover))
           .on_click((_e, cx) => {
             cx.stop_propagation();
+            this.compactSelectedKey = `item::${diffKey}`;
             this.toggleItemDiff(diffKey, file.path, needsLiveDiff, cx);
           })
           .child(
@@ -3029,6 +3085,7 @@ export default class GitReviewView extends View {
 
   renderTopicGroupCard(group, topicIndex, p, mono, nowMs) {
     const isExpanded = this.expandedTopics.has(group.id);
+    const isCompactSelected = this.compactSelectedKey === `topic::${group.id}`;
     const stop = (_e, cx) => cx.stop_propagation();
     const topicCommentKey = `topic-cmt::${group.id}`;
 
@@ -3045,11 +3102,13 @@ export default class GitReviewView extends View {
       .rounded(6)
       .border_1()
       .border_color(
-        isExpanded
-          ? group.isUnattributed
-            ? p.input
-            : withAlpha(p.mauve, "77")
-          : p.border,
+        isCompactSelected
+          ? p.mauve
+          : isExpanded
+            ? group.isUnattributed
+              ? p.input
+              : withAlpha(p.mauve, "77")
+            : p.border,
       )
       .bg(isExpanded ? withAlpha(p.mantle, "ee") : withAlpha(p.mantle, "88"))
       .child(
@@ -3061,9 +3120,13 @@ export default class GitReviewView extends View {
           .gap(6)
           .items_center()
           .justify_between()
+          .when(isCompactSelected, (el) => el.bg(withAlpha(p.mauve, "20")))
           .cursor_pointer()
           .hover((s) => s.bg(p.hover))
-          .on_click((_e, cx) => this.toggleTopicExpand(group.id, cx))
+          .on_click((_e, cx) => {
+            this.compactSelectedKey = `topic::${group.id}`;
+            this.toggleTopicExpand(group.id, cx);
+          })
           .child(
             h_flex()
               .flex_1()
@@ -4332,10 +4395,11 @@ export default class GitReviewView extends View {
             .child("h/l pane")
             .child(filesPaneActive ? "j/k file" : "j/k hunk · J/K line")
             .child("v reviewed (V next)")
+            .child("space stage")
+            .child("d discard")
             .child("c comment")
             .child("o edit")
-            .child("s stage")
-            .child("d compact"),
+            .child("D compact"),
         );
     }
 
@@ -4438,6 +4502,11 @@ export default class GitReviewView extends View {
       if (bump?.at && bump.at !== this.lastSeenBump) {
         this.lastSeenBump = bump.at;
         if (bump.expandTopicId) this.expandedTopics.add(bump.expandTopicId);
+        if (bump.restoreFocusPane) {
+          const targetPane = bump.restoreFocusPane;
+          cx.timer.after(30, () => run("pane.focus", { pane: targetPane }));
+          this.schedulePaneFocus(cx, { force: true });
+        }
         this.refresh(cx);
       }
     }
@@ -4496,6 +4565,19 @@ export default class GitReviewView extends View {
       reviewDoc: this.reviewDoc,
       diffRowsByPath,
     });
+    const compactNavItems = buildCompactNavItems({
+      topicGroups,
+      visibleFiles,
+      viewMode: this.viewMode,
+      expandedTopics: this.expandedTopics,
+    });
+    if (
+      !isDetail &&
+      compactNavItems.length > 0 &&
+      !compactNavItems.some((item) => item.key === this.compactSelectedKey)
+    ) {
+      this.compactSelectedKey = compactNavItems[0].key;
+    }
 
     let activeEntry =
       detailEntries.find((e) => e.key === this.detailSelectedKey) ?? detailEntries[0] ?? null;
@@ -4603,6 +4685,12 @@ export default class GitReviewView extends View {
       .text_size(12)
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
+          if (this.pendingDiscard) {
+            this.pendingDiscard = null;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+          }
           if (this.composerTarget) {
             this.closeComposer(cx);
             cx.stop_propagation();
@@ -4619,7 +4707,22 @@ export default class GitReviewView extends View {
         const key = String(e.key || "");
         const shift = Boolean(e.modifiers?.shift);
 
-        if (key === "d") {
+        if (this.pendingDiscard) {
+          if (key === "y" || key === "Y" || key === "enter") {
+            this.confirmDiscard(cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "n" || key === "N") {
+            this.pendingDiscard = null;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+          }
+          return;
+        }
+
+        if (key === "D" || (key === "d" && shift)) {
           this.toggleDetailMode(loc, cx);
           cx.stop_propagation();
           return;
@@ -4702,8 +4805,13 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-          if (activeEntry && key === "s") {
+          if (activeEntry && (key === "s" || key === " " || key === "space")) {
             this.toggleStageFile(activeEntry.gitFile, cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (activeEntry && key === "d" && !shift) {
+            this.requestDiscard(activeEntry.filePath, [activeEntry.gitFile], cx);
             cx.stop_propagation();
             return;
           }
@@ -4749,9 +4857,102 @@ export default class GitReviewView extends View {
             cx.stop_propagation();
             return;
           }
-        } else if (key === "c" && hasDirtyFiles) {
-          this.openCommitModal();
-          cx.stop_propagation();
+        } else {
+          if (key === "j" || key === "down" || key === "k" || key === "up") {
+            if (compactNavItems.length > 0) {
+              const delta = key === "j" || key === "down" ? 1 : -1;
+              const curIdx = compactNavItems.findIndex((it) => it.key === this.compactSelectedKey);
+              const nextIdx =
+                curIdx < 0
+                  ? 0
+                  : (curIdx + delta + compactNavItems.length) % compactNavItems.length;
+              const nextItem = compactNavItems[nextIdx];
+              this.compactSelectedKey = nextItem.key;
+              if (this.viewMode === "TOPIC") {
+                const cardIdx = topicGroups.findIndex((g) => g.id === nextItem.topicId);
+                if (cardIdx >= 0) {
+                  try {
+                    this.listScroll.scroll_to_item(cardIdx);
+                  } catch {
+                    // ignore before layout
+                  }
+                }
+              } else {
+                try {
+                  this.listScroll.scroll_to_item(nextIdx);
+                } catch {
+                  // ignore before layout
+                }
+              }
+              cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+          }
+          const activeCompact =
+            compactNavItems.find((it) => it.key === this.compactSelectedKey) ?? null;
+          if (activeCompact && key === "enter") {
+            if (activeCompact.kind === "topic") {
+              this.toggleTopicExpand(activeCompact.topicId, cx);
+            } else if (activeCompact.file) {
+              const hunkInfo = activeCompact.item
+                ? extractDiffHunkInfo(activeCompact.item)
+                : { hasDiff: false };
+              const forceFull = this.forceFullDiffKeys.has(activeCompact.diffKey);
+              const needsLiveDiff = !hunkInfo.hasDiff || forceFull;
+              this.toggleItemDiff(activeCompact.diffKey, activeCompact.file.path, needsLiveDiff, cx);
+            }
+            cx.stop_propagation();
+            return;
+          }
+          if (activeCompact && (key === "s" || key === " " || key === "space")) {
+            if (activeCompact.kind === "topic") {
+              this.toggleStageTopic(activeCompact.group, cx);
+            } else if (activeCompact.file) {
+              this.toggleStageFile(activeCompact.file, cx);
+            }
+            cx.stop_propagation();
+            return;
+          }
+          if (activeCompact && key === "d" && !shift) {
+            if (activeCompact.kind === "topic") {
+              const count = activeCompact.group.gitFiles.length;
+              this.requestDiscard(
+                `topic "${activeCompact.group.title}" (${count} file${count === 1 ? "" : "s"})`,
+                activeCompact.group.gitFiles,
+                cx,
+              );
+            } else if (activeCompact.file) {
+              this.requestDiscard(activeCompact.file.path, [activeCompact.file], cx);
+            }
+            cx.stop_propagation();
+            return;
+          }
+          if (activeCompact?.kind === "file" && activeCompact.file && key === "v") {
+            this.toggleFileReviewed(activeCompact.file, cx);
+            cx.stop_propagation();
+            return;
+          }
+          if (activeCompact?.kind === "file" && activeCompact.file && key === "o") {
+            const loadedRows = diffRowsByPath.get(activeCompact.file.path) ?? null;
+            const hunkLines = activeCompact.item ? extractDiffHunkInfo(activeCompact.item).lines : [];
+            const firstLine = resolveTargetLineForRow(
+              loadedRows || parseDiffLines(hunkLines),
+              0,
+            );
+            this.openInFloatingNvim(
+              activeCompact.file.path,
+              firstLine,
+              { fileSummary: activeCompact.item?.summary || "" },
+              cx,
+            );
+            cx.stop_propagation();
+            return;
+          }
+          if (key === "c" && hasDirtyFiles) {
+            this.openCommitModal();
+            cx.stop_propagation();
+          }
         }
       })
       // 1. PANE HEADER: [Topics | Files] Toggle + Branch + Quick Actions
@@ -5026,6 +5227,77 @@ export default class GitReviewView extends View {
                 ),
               ),
           ),
+      )
+      // Pending Discard Confirmation Banner
+      .when(Boolean(this.pendingDiscard), (el) =>
+        el.child(
+          h_flex()
+            .flex_none()
+            .px(10)
+            .py(6)
+            .gap(8)
+            .items_center()
+            .justify_between()
+            .bg(withAlpha(p.red, "24"))
+            .border_b(1)
+            .border_color(withAlpha(p.red, "66"))
+            .font_family(mono)
+            .text_size(10.5)
+            .child(
+              h_flex()
+                .flex_1()
+                .min_w(0)
+                .gap(6)
+                .items_center()
+                .text_color(p.red)
+                .child(icon("alert-triangle", 12))
+                .child(
+                  div()
+                    .truncate()
+                    .child(`Discard changes in ${this.pendingDiscard.label}?`),
+                ),
+            )
+            .child(
+              h_flex()
+                .flex_none()
+                .gap(5)
+                .items_center()
+                .child(
+                  div()
+                    .id("discard-confirm-btn")
+                    .px(8)
+                    .py(2)
+                    .rounded(4)
+                    .bg(p.red)
+                    .text_color(p.crust)
+                    .font_semibold()
+                    .cursor_pointer()
+                    .hover((s) => s.opacity(0.9))
+                    .on_mouse_down("left", stop)
+                    .on_click((_e, cx) => this.confirmDiscard(cx))
+                    .child("Discard (y / Enter)"),
+                )
+                .child(
+                  div()
+                    .id("discard-cancel-btn")
+                    .px(7)
+                    .py(2)
+                    .rounded(4)
+                    .bg(p.surface0)
+                    .border_1()
+                    .border_color(p.border)
+                    .text_color(p.subtext)
+                    .cursor_pointer()
+                    .hover((s) => s.text_color(p.text))
+                    .on_mouse_down("left", stop)
+                    .on_click((_e, cx) => {
+                      this.pendingDiscard = null;
+                      cx.notify();
+                    })
+                    .child("Cancel (Esc)"),
+                ),
+            ),
+        ),
       )
       // Action Error Banner
       .when(Boolean(this.actionError), (el) =>
