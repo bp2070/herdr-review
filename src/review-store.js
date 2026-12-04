@@ -6,11 +6,12 @@ import {
   emptyReviewDocument,
   deleteThreadFromDocument,
   parseReviewDocument,
+  pruneCleanState,
   pruneCleanStateInDocument,
   removeTopicFromDocument,
   serializeReviewDocument,
   setThreadStatusInDocument,
-  upsertTopicsInDocument,
+  upsertTopics,
 } from "../mods/review/model.js";
 import {
   captureAutoDiffHunk,
@@ -143,12 +144,15 @@ export async function upsertReviewTopics({
     ? { ...suggestedCommit, agentName: suggestedCommit.agentName || agentName }
     : suggestedCommit;
   const result = await mutateReviewStore(reviewFile, async (raw) => {
-    const current = raw.trim() && !replaceAll && dirtyPaths ? pruneDocument(raw, dirtyPaths, headSha).text : raw;
-    const updated = upsertTopicsInDocument(current, {
+    const parsed = parseReviewDocument(raw);
+    const baseDoc = raw.trim() && !replaceAll && dirtyPaths
+      ? pruneCleanState(parsed, dirtyPaths, { dropResolvedThreads: true, headSha }).doc
+      : parsed;
+    const updated = upsertTopics(baseDoc, {
       topics: normalizedTopics, overview: overviewInput, suggestedCommit: commitInput, headSha, replaceAll,
       nowIso: new Date().toISOString(), createId: () => `tpc-${randomUUID().slice(0, 8)}`,
     });
-    return { write: true, ...updated };
+    return { write: true, ...updated, text: serializeReviewDocument(updated.doc) };
   });
   return { repoRoot, reviewFile, headSha, dirtyFiles: dirtyPaths ? [...dirtyPaths] : [], ignoredCleanFiles: [...ignoredCleanSet], upserted: result.upserted, doc: result.doc };
 }

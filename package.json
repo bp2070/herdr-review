@@ -22,7 +22,7 @@
     "typebox": "*"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --experimental-strip-types --test",
     "check": "herdr-app check mods/review",
     "validate": "npm run test && npm run check",
     "review": "node ./bin/herdr-review.mjs"

@@ -115,13 +115,13 @@ Establish mechanical baselines before moving any code so extraction regressions 
 
 Keep `mods/review/model.js` as a thin barrel re-exporting all public symbols so existing imports remain backwards-compatible. Leaf modules in `mods/review/model/` must import only sibling leaf modules—never the `model.js` barrel—to avoid circular or partially initialized exports during Herdr module loading; verify every export against the Phase 0 API-surface test.
 
-- [ ] **Verify Herdr nested ES module resolution & hot-reload**
-  - Status: Todo
+- [x] **Verify Herdr nested ES module resolution & hot-reload**
+  - Status: Complete — `model.js` imports `./model/constants.js`; both repository and installed-junction `herdr-app check` passes. Live hot-reload remains a manual Phase 3 smoke check.
   - Scope: Before splitting into subdirectories, run a 1-file smoke test importing from `./model/constants.js` and confirm both `herdr-app check mods/review` and live hot-reload in `herdr-app` resolve and watch nested `./subdir/*.js` files.
   - Notes: If Herdr's watcher only watches top-level mod files, fall back to a flat naming convention (e.g., `model-git.js`, `ui-threads.js`).
 
-- [ ] **Split `mods/review/model.js` into focused ES modules**
-  - Status: Todo
+- [x] **Split `mods/review/model.js` into focused ES modules**
+  - Status: Complete — split into 10 leaf modules under `mods/review/model/` with a 114-line barrel in `mods/review/model.js`; `test/model-api.test.js` verifies all 73 baseline exports and zero leaf-to-barrel imports.
   - Targets:
     - `mods/review/model/constants.js` (~60 lines) — constants, `GIT_READ_ARGS`, palette fallback, `withAlpha`, `resolvePalette`
     - `mods/review/model/workspace.js` (~180 lines) — path normalization, `resolveWorkspaceLocation`, `locationKey`, `planPaneToggle`
@@ -135,12 +135,12 @@ Keep `mods/review/model.js` as a thin barrel re-exporting all public symbols so 
     - `mods/review/model/keys.js` (~160 lines) — `DEFAULT_REVIEW_KEYS`, `parseReviewSettings`, `parseKeyCombo`, `matchesKeyBinding`, `formatKeyLabel`
     - `mods/review/model.js` (~80 lines) — barrel re-export
 
-- [ ] **Tighten `ReviewDocument` mutation & query interfaces**
-  - Status: Todo
+- [x] **Tighten `ReviewDocument` mutation & query interfaces**
+  - Status: Complete — added object-level mutators (`upsertTopics`, `removeTopic`, `addComment`, `setThreadStatus`, `deleteThread`, `promoteDraftThreads`, `pruneCleanState`, `setFileReviewed`) alongside JSON wrappers, eliminated the double parse/serialize in `src/review-store.js`, and added `ReviewQueryContext` support across `buildTopicGroups`, `filterFilesForReview`, and `buildDetailFileList`.
   - Scope: Add object-level mutators alongside JSON-string wrappers (avoiding double parse/serialize in chained calls) and support a shared `ReviewQueryContext` options shape across `buildTopicGroups`, `filterFilesForReview`, and `buildDetailFileList`.
 
-- [ ] **Split `test/model.test.js` to mirror `mods/review/model/`**
-  - Status: Todo
+- [x] **Split `test/model.test.js` to mirror `mods/review/model/`**
+  - Status: Complete — split into 7 focused test files under `test/model/` (each ≤180 lines) and removed `test/model.test.js`.
   - Targets: `test/model/workspace.test.js`, `test/model/git.test.js`, `test/model/document.test.js`, `test/model/grouping.test.js`, `test/model/reviewed.test.js`, `test/model/detail.test.js` (each <200 lines).
 
 ---
