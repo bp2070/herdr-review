@@ -233,7 +233,7 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
             ),
         ),
     )
-    .when(Boolean(item.summary), (el) =>
+    .when(isDiffOpen && Boolean(item.summary), (el) =>
       el.child(
         div()
           .px(8)
