@@ -27,7 +27,9 @@ export function renderDetailOutline(pane, {
 
   const renderOutlineRow = (entry) => {
     const file = entry.gitFile;
-    const isSelected = activeEntry?.key === entry.key;
+    const isActiveFile = activeEntry?.key === entry.key;
+    const isOutlineSelected =
+      (pane.detailOutlineSelectedKey ?? activeEntry?.key) === entry.key;
     const loadedRows = diffRowsByPath.get(file.path) ?? null;
     const reviewed = isFileReviewed(pane.reviewDoc, file, loadedRows);
     const badge = statusBadgeColors(file.status, p);
@@ -45,10 +47,22 @@ export function renderDetailOutline(pane, {
       .justify_between()
       .rounded(4)
       .border_l(2)
-      .border_color(isSelected ? p.mauve : "#00000000")
-      .bg(isSelected ? withAlpha(p.mauve, "1e") : "#00000000")
+      .border_color(
+        isOutlineSelected
+          ? p.mauve
+          : isActiveFile
+            ? withAlpha(p.mauve, "55")
+            : "#00000000",
+      )
+      .bg(
+        isOutlineSelected
+          ? withAlpha(p.mauve, "1e")
+          : isActiveFile
+            ? withAlpha(p.surface0, "66")
+            : "#00000000",
+      )
       .cursor_pointer()
-      .hover((s) => s.bg(isSelected ? withAlpha(p.mauve, "28") : p.hover))
+      .hover((s) => s.bg(isOutlineSelected ? withAlpha(p.mauve, "28") : p.hover))
       .on_click((_e, cx) => {
         pane.detailFocusPane = "FILES";
         pane.selectDetailEntry(entry, cx);
@@ -106,8 +120,8 @@ export function renderDetailOutline(pane, {
                   .truncate()
                   .font_family(mono)
                   .text_size(10.5)
-                  .when(isSelected, (el) => el.font_semibold().text_color(p.text))
-                  .when(!isSelected, (el) => el.text_color(reviewed ? p.dim : p.text))
+                  .when(isOutlineSelected || isActiveFile, (el) => el.font_semibold().text_color(p.text))
+                  .when(!isOutlineSelected && !isActiveFile, (el) => el.text_color(reviewed ? p.dim : p.text))
                   .child(file.name),
               )
               .when(Boolean(file.dir), (el) =>
@@ -153,7 +167,8 @@ export function renderDetailOutline(pane, {
 
   const outlineChildren = (detailOutlineRows ?? []).map((row) => {
     if (row.kind === "topic") {
-      const { group, topicIndex: ti, entries: groupEntries, isFirst } = row;
+      const { group, topicIndex: ti, entries: groupEntries, isExpanded, isFirst } = row;
+      const isTopicSelected = pane.detailOutlineSelectedKey === row.key;
       const reviewedInGroup = groupEntries.filter((e) =>
         isFileReviewed(pane.reviewDoc, e.gitFile, diffRowsByPath.get(e.filePath) ?? null),
       ).length;
@@ -169,13 +184,28 @@ export function renderDetailOutline(pane, {
         .items_center()
         .justify_between()
         .rounded(4)
-        .bg(withAlpha(p.surface0, "88"))
+        .border_l(2)
+        .border_color(isTopicSelected ? p.mauve : "#00000000")
+        .bg(isTopicSelected ? withAlpha(p.mauve, "24") : withAlpha(p.surface0, "88"))
+        .cursor_pointer()
+        .hover((s) => s.bg(isTopicSelected ? withAlpha(p.mauve, "30") : p.hover))
+        .on_click((_e, cx) => {
+          pane.detailFocusPane = "FILES";
+          pane.detailOutlineSelectedKey = row.key;
+          pane.forceRevealDetail = true;
+          pane.toggleTopicExpand(group.id, cx);
+        })
         .child(
           h_flex()
             .flex_1()
             .min_w(0)
             .gap(5)
             .items_center()
+            .child(
+              icon(isExpanded ? "chevron-down" : "chevron-right", 10).text_color(
+                isExpanded ? p.mauve : p.dim,
+              ),
+            )
             .child(
               div()
                 .px(4)

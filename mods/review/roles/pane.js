@@ -93,6 +93,7 @@ export class PaneController {
     this.focusRetryPending = false;
     this.detailFocusPane = "FILES";
     this.detailSelectedKey = null;
+    this.detailOutlineSelectedKey = null;
     this.compactSelectedKey = null;
     this.detailFocusedRowIdx = 0;
     this.revealedCompactKey = null;
@@ -278,6 +279,10 @@ export class PaneController {
   selectDetailEntry(entry, cx) {
     if (!entry) return;
     this.detailSelectedKey = entry.key;
+    this.detailOutlineSelectedKey = entry.key;
+    if (this.viewMode === "TOPIC" && entry.topicId) {
+      this.expandedTopics.add(entry.topicId);
+    }
     this.detailFocusedRowIdx = 0;
     this.forceRevealDetail = true;
     const ctxKey = this.contextKey;
@@ -315,6 +320,22 @@ export class PaneController {
     const curIdx = detailEntries.findIndex((e) => e.key === this.detailSelectedKey);
     const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + detailEntries.length) % detailEntries.length;
     this.selectDetailEntry(detailEntries[nextIdx], cx);
+  }
+
+  stepDetailOutline(delta, detailOutlineRows, cx) {
+    if (!detailOutlineRows || detailOutlineRows.length === 0) return;
+    const curKey = this.detailOutlineSelectedKey ?? this.detailSelectedKey;
+    const curIdx = detailOutlineRows.findIndex((r) => r.key === curKey);
+    const nextIdx =
+      curIdx < 0 ? 0 : (curIdx + delta + detailOutlineRows.length) % detailOutlineRows.length;
+    const nextRow = detailOutlineRows[nextIdx];
+    this.detailOutlineSelectedKey = nextRow.key;
+    this.forceRevealDetail = true;
+    if (nextRow.kind === "file" && nextRow.entry) {
+      this.selectDetailEntry(nextRow.entry, cx);
+    } else {
+      cx.notify();
+    }
   }
 
   stepDetailHunk(delta, rows, cx) {
@@ -529,6 +550,7 @@ export class PaneController {
       topicGroups,
       detailEntries,
       viewMode: this.viewMode,
+      expandedTopics: this.expandedTopics,
     });
 
     if (
@@ -546,11 +568,22 @@ export class PaneController {
       this.detailFocusedRowIdx = 0;
     }
 
+    if (
+      isDetail &&
+      detailOutlineRows.length > 0 &&
+      !detailOutlineRows.some((row) => row.key === this.detailOutlineSelectedKey)
+    ) {
+      this.detailOutlineSelectedKey =
+        activeEntry && detailOutlineRows.some((row) => row.key === activeEntry.key)
+          ? activeEntry.key
+          : detailOutlineRows[0].key;
+    }
+
     if (isDetail) {
       this.revealedCompactKey = null;
       this.revealedCompactIdx = -1;
       this.forceRevealCompact = false;
-      const detailKey = activeEntry?.key ?? null;
+      const detailKey = this.detailOutlineSelectedKey ?? activeEntry?.key ?? null;
       const outlineIdx = resolveDetailOutlineScrollIndex(detailOutlineRows, detailKey);
       if (
         !checking() &&

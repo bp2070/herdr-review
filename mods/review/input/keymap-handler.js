@@ -21,12 +21,19 @@ import {
  */
 export function handleDetailKey(pane, e, cx, {
   detailEntries,
+  detailOutlineRows = [],
   activeEntry,
   activeRows,
   activeFileCommentKey,
   hasDirtyFiles,
 }) {
   const km = pane.keyMap;
+  const outlineKey = pane.detailOutlineSelectedKey ?? activeEntry?.key ?? null;
+  const selectedOutlineRow = Array.isArray(detailOutlineRows)
+    ? detailOutlineRows.find((r) => r.key === outlineKey) ?? null
+    : null;
+  const isTopicSelected =
+    pane.detailFocusPane === "FILES" && selectedOutlineRow?.kind === "topic";
 
   if (matchesKeyBinding(e, km.focusFiles)) {
     if (pane.detailFocusPane !== "FILES") {
@@ -36,10 +43,17 @@ export function handleDetailKey(pane, e, cx, {
     cx.stop_propagation();
     return;
   }
-  if (
-    matchesKeyBinding(e, km.focusDiff) ||
-    (pane.detailFocusPane === "FILES" && matchesKeyBinding(e, km.toggleExpand))
-  ) {
+  if (pane.detailFocusPane === "FILES" && matchesKeyBinding(e, km.toggleExpand)) {
+    if (isTopicSelected) {
+      pane.toggleTopicExpand(selectedOutlineRow.topicId, cx);
+    } else if (pane.detailFocusPane !== "DIFF") {
+      pane.detailFocusPane = "DIFF";
+      cx.notify();
+    }
+    cx.stop_propagation();
+    return;
+  }
+  if (matchesKeyBinding(e, km.focusDiff)) {
     if (pane.detailFocusPane !== "DIFF") {
       pane.detailFocusPane = "DIFF";
       cx.notify();
@@ -61,7 +75,11 @@ export function handleDetailKey(pane, e, cx, {
   }
   if (matchesKeyBinding(e, km.down)) {
     if (pane.detailFocusPane === "FILES") {
-      pane.stepDetailFile(1, detailEntries, cx);
+      if (typeof pane.stepDetailOutline === "function" && detailOutlineRows.length > 0) {
+        pane.stepDetailOutline(1, detailOutlineRows, cx);
+      } else {
+        pane.stepDetailFile(1, detailEntries, cx);
+      }
     } else {
       pane.stepDetailHunk(1, activeRows, cx);
     }
@@ -70,7 +88,11 @@ export function handleDetailKey(pane, e, cx, {
   }
   if (matchesKeyBinding(e, km.up)) {
     if (pane.detailFocusPane === "FILES") {
-      pane.stepDetailFile(-1, detailEntries, cx);
+      if (typeof pane.stepDetailOutline === "function" && detailOutlineRows.length > 0) {
+        pane.stepDetailOutline(-1, detailOutlineRows, cx);
+      } else {
+        pane.stepDetailFile(-1, detailEntries, cx);
+      }
     } else {
       pane.stepDetailHunk(-1, activeRows, cx);
     }
@@ -115,8 +137,23 @@ export function handleDetailKey(pane, e, cx, {
     cx.stop_propagation();
     return;
   }
+  if (isTopicSelected && matchesKeyBinding(e, km.stage)) {
+    pane.toggleStageTopic(selectedOutlineRow.group, cx);
+    cx.stop_propagation();
+    return;
+  }
   if (activeEntry && matchesKeyBinding(e, km.stage)) {
     pane.toggleStageFile(activeEntry.gitFile, cx);
+    cx.stop_propagation();
+    return;
+  }
+  if (isTopicSelected && matchesKeyBinding(e, km.discard)) {
+    const count = selectedOutlineRow.group.gitFiles.length;
+    pane.requestDiscard(
+      `topic "${selectedOutlineRow.group.title}" (${count} file${count === 1 ? "" : "s"})`,
+      selectedOutlineRow.group.gitFiles,
+      cx,
+    );
     cx.stop_propagation();
     return;
   }

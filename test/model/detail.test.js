@@ -201,10 +201,31 @@ test("buildDetailOutlineRows and resolveDetailOutlineScrollIndex flatten topics 
     ],
   );
   // First file under top topic header reveals index 0 so the top header stays visible
+  assert.equal(resolveDetailOutlineScrollIndex(outlineRows, "topic::tpc-1"), 0);
   assert.equal(resolveDetailOutlineScrollIndex(outlineRows, "tpc-1::src/a.ts"), 0);
   assert.equal(resolveDetailOutlineScrollIndex(outlineRows, "tpc-1::src/b.ts"), 2);
+  assert.equal(resolveDetailOutlineScrollIndex(outlineRows, `topic::${groups[1].id}`), 3);
   assert.equal(resolveDetailOutlineScrollIndex(outlineRows, `${groups[1].id}::src/c.ts`), 4);
   assert.equal(resolveDetailOutlineScrollIndex(outlineRows, "missing"), -1);
+
+  // Collapsing a topic hides its file rows from the outline while keeping its topic header selectable
+  const collapsedOutline = buildDetailOutlineRows({
+    topicGroups: groups,
+    detailEntries: topicEntries,
+    viewMode: "TOPIC",
+    expandedTopics: new Set([groups[1].id]),
+  });
+  assert.deepEqual(
+    collapsedOutline.map((r) => [r.kind, r.key, r.isExpanded ?? null]),
+    [
+      ["topic", "topic::tpc-1", false],
+      ["topic", `topic::${groups[1].id}`, true],
+      ["file", `${groups[1].id}::src/c.ts`, null],
+    ],
+  );
+  assert.equal(resolveDetailOutlineScrollIndex(collapsedOutline, "topic::tpc-1"), 0);
+  assert.equal(resolveDetailOutlineScrollIndex(collapsedOutline, `topic::${groups[1].id}`), 1);
+  assert.equal(resolveDetailOutlineScrollIndex(collapsedOutline, `${groups[1].id}::src/c.ts`), 2);
 
   // FILE mode maps 1-to-1 with detailEntries
   const fileEntries = buildDetailFileList({

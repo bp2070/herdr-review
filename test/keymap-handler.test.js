@@ -34,6 +34,7 @@ function createMockPane(overrides = {}) {
     confirmDiscard() { calls.push(["confirmDiscard"]); this.pendingDiscard = null; },
     toggleDetailMode() { calls.push(["toggleDetailMode"]); },
     stepDetailFile(delta) { calls.push(["stepDetailFile", delta]); },
+    stepDetailOutline(delta) { calls.push(["stepDetailOutline", delta]); },
     stepDetailHunk(delta) { calls.push(["stepDetailHunk", delta]); },
     stepDetailLine(delta) { calls.push(["stepDetailLine", delta]); },
     toggleFileReviewed(file, _cx, opts) { calls.push(["toggleFileReviewed", file.path, opts?.advanceToNextUnreviewed ?? false]); },
@@ -195,5 +196,33 @@ test("handlePaneKeyDown dispatches Compact Mode selection wrapping and item acti
     ["openInFloatingNvim", "src/a.ts", 10],
     ["requestDiscard", "src/a.ts"],
     ["openCommitModal"],
+  ]);
+});
+
+test("handlePaneKeyDown supports selectable and collapsible topics in Detail Mode outline", () => {
+  const state = baseState({ isDetail: true });
+  const group = state.topicGroups[0];
+  state.detailOutlineRows = [
+    { kind: "topic", key: "topic::tpc-1", topicId: "tpc-1", group, isExpanded: true },
+    { kind: "file", key: "tpc-1::src/a.ts", entry: state.activeEntry },
+  ];
+
+  const pane = createMockPane({
+    detailFocusPane: "FILES",
+    detailOutlineSelectedKey: "topic::tpc-1",
+  });
+  const press = (key, modifiers = {}) =>
+    handlePaneKeyDown(pane, { key, modifiers }, createMockContext(), state);
+
+  press("enter"); // toggle topic expand/collapse
+  press(" "); // stage topic
+  press("d"); // discard topic
+  press("j"); // step outline row
+
+  assert.deepEqual(pane.calls, [
+    ["toggleTopicExpand", "tpc-1"],
+    ["toggleStageTopic", "tpc-1"],
+    ["requestDiscard", 'topic "Core" (1 file)'],
+    ["stepDetailOutline", 1],
   ]);
 });
