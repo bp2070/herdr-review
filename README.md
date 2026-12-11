@@ -5,6 +5,28 @@ A movable, splittable native GPUI workspace pane (`mods/review`) and Pi package 
 - **Interactive Review Comments (`hc send` + Clipboard)**: Click any diff line, file, or topic to queue **Draft** review comments, then click **`Submit Review → pi (N)`** to dispatch them straight into the space's live agent terminal (with multi-turn `Draft → Open → Addressed → Resolved` threads).
 - **On-Demand Commit Dialog**: Clicking **`Commit…`** (or pressing `c` when the pane is focused) opens a dedicated **Commit Changes** dialog pre-filled with `suggestedCommit` (`subject` + `body`), an interactive `Staged only` vs `All files` scope switch, and a non-blocking warning badge if unresolved comments exist.
 
+## Screenshots
+
+### Compact Mode (Split Pane)
+Collapsible **Summary**, logical **Change Topics**, inline **Review Threads**, per-file **Stage** (left square checkbox) and **Reviewed** (right circular badge) controls, and the **Submit Review** dispatch bar:
+
+![Herdr Review Compact Mode](docs/screenshots/compact-mode.png)
+
+### Detail Mode (Zoomed / Full Workspace)
+Two-pane workspace with a collapsible **Topics & Files** outline, virtualized full-file diff with hunk navigation, docked **Review Threads** drawer, and keyboard hint bar:
+
+![Herdr Review Detail Mode](docs/screenshots/detail-mode.png)
+
+### Native Image Preview
+Side-by-side **Before (HEAD)** vs **After (Working Tree)** image comparison with dimensions, byte deltas, and a **Show Diff / Show Image** toggle for SVGs:
+
+![Herdr Review Image Preview](docs/screenshots/image-preview.png)
+
+### Commit Changes Dialog
+Pre-filled commit subject and body scoped to staged topics or all dirty files, with an unresolved-comment warning badge:
+
+![Herdr Review Commit Dialog](docs/screenshots/commit-dialog.png)
+
 ## Opening & Moving the Pane
 
 ```sh
