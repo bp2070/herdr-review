@@ -117,3 +117,13 @@ export {
   parseKeyCombo,
   parseReviewSettings,
 } from "./model/keys.js";
+
+export {
+  IMAGE_EXTENSIONS,
+  fitImageDimensions,
+  formatByteSize,
+  getImageExtension,
+  isImageFilePath,
+  isSvgFilePath,
+  parseImageDimensions,
+} from "./model/image.js";

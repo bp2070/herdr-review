@@ -6,12 +6,15 @@ import {
   formatKeyLabel,
   formatRelativeTime,
   isFileReviewed,
+  isImageFilePath,
+  isSvgFilePath,
   parseDiffLines,
   resolveTargetLineForRow,
   withAlpha,
 } from "../model.js";
 import { icon, renderStatPill, statusBadgeColors, stopPropagation } from "./primitives.js";
 import { renderInteractiveDiffBlock } from "./compact-diff.js";
+import { renderImagePreviewBlock } from "./image-preview.js";
 import { renderInlineComposer, renderThreadCard } from "./threads.js";
 
 /**
@@ -259,6 +262,10 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
       ),
     )
     .when(isDiffOpen, (el) => {
+      const isImageFile = isImageFilePath(file.path);
+      const isSvgFile = isSvgFilePath(file.path);
+      const showImagePreview = isImageFile && (!isSvgFile || !pane.svgCodeModePaths.has(file.path));
+      const imagePreviewEntry = isImageFile ? pane.imagePreviewCache.get(file.path) : null;
       const rows = !needsLiveDiff ? parseDiffLines(hunkInfo.lines) : fullDiffEntry?.rows ?? [];
       return el.child(
         v_flex()
@@ -279,12 +286,27 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
               .text_color(p.dim)
               .child(
                 div().child(
-                  !needsLiveDiff
-                    ? `Topic diff hunk${hunkInfo.lineRange ? ` (${hunkInfo.lineRange})` : ""} · click any line to comment`
-                    : "Full Git diff · click any line to comment",
+                  showImagePreview
+                    ? "Image preview"
+                    : !needsLiveDiff
+                      ? `Topic diff hunk${hunkInfo.lineRange ? ` (${hunkInfo.lineRange})` : ""} · click any line to comment`
+                      : "Full Git diff · click any line to comment",
                 ),
               )
-              .when(hunkInfo.hasDiff, (hdr) =>
+              .when(isSvgFile, (hdr) =>
+                hdr.child(
+                  div()
+                    .id(`toggle-svg-mode-${diffKey}`)
+                    .text_color(p.mauve)
+                    .cursor_pointer()
+                    .tooltip(showImagePreview ? "Switch to SVG source diff" : "Switch to SVG image preview")
+                    .hover((s) => s.text_color(p.teal))
+                    .on_mouse_down("left", stopPropagation)
+                    .on_click((_e, cx) => pane.toggleSvgCodeMode(file.path, cx))
+                    .child(showImagePreview ? "Show Code Diff" : "Show Image Preview"),
+                ),
+              )
+              .when(!showImagePreview && !isSvgFile && hunkInfo.hasDiff, (hdr) =>
                 hdr.child(
                   div()
                     .id(`toggle-full-${diffKey}`)
@@ -298,13 +320,21 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
                 ),
               ),
           )
-          .when(needsLiveDiff && (!fullDiffEntry || fullDiffEntry.loading), (d) =>
+          .when(showImagePreview, (d) =>
+            d.child(
+              renderImagePreviewBlock(
+                { file, previewEntry: imagePreviewEntry, compact: true },
+                ui,
+              ),
+            ),
+          )
+          .when(!showImagePreview && needsLiveDiff && (!fullDiffEntry || fullDiffEntry.loading), (d) =>
             d.child(div().py(4).font_family(mono).text_size(10).text_color(p.dim).child("Loading git diff…")),
           )
-          .when(needsLiveDiff && Boolean(fullDiffEntry?.error), (d) =>
+          .when(!showImagePreview && needsLiveDiff && Boolean(fullDiffEntry?.error), (d) =>
             d.child(div().py(4).font_family(mono).text_size(10).text_color(p.red).child(fullDiffEntry.error)),
           )
-          .when(!needsLiveDiff || (fullDiffEntry && !fullDiffEntry.loading && !fullDiffEntry.error), (d) =>
+          .when(!showImagePreview && (!needsLiveDiff || (fullDiffEntry && !fullDiffEntry.loading && !fullDiffEntry.error)), (d) =>
             d.child(
               renderInteractiveDiffBlock(
                 pane,

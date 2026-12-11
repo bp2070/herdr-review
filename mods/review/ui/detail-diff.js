@@ -5,11 +5,14 @@ import {
   findHunkSpans,
   formatKeyLabel,
   isFileReviewed,
+  isImageFilePath,
+  isSvgFilePath,
   resolveTargetLineForRow,
   withAlpha,
 } from "../model.js";
 import { icon, renderStatPill, statusBadgeColors, stopPropagation } from "./primitives.js";
 import { renderDetailOutline } from "./detail-outline.js";
+import { renderImagePreviewBlock } from "./image-preview.js";
 import { renderInlineComposer, renderThreadCard } from "./threads.js";
 
 /**
@@ -297,6 +300,10 @@ export function renderDetailDiffPane(pane, {
   const cmtKey = formatKeyLabel(pane.keyMap.comment);
   const revKey = formatKeyLabel(pane.keyMap.reviewed);
   const revNextKey = formatKeyLabel(pane.keyMap.reviewedNext);
+  const isImageFile = isImageFilePath(file.path);
+  const isSvgFile = isSvgFilePath(file.path);
+  const showImagePreview = isImageFile && (!isSvgFile || !pane.svgCodeModePaths.has(file.path));
+  const activeImagePreview = isImageFile ? pane.imagePreviewCache.get(file.path) : null;
 
   return v_flex()
     .flex_1()
@@ -386,7 +393,29 @@ export function renderDetailDiffPane(pane, {
                 .gap(4)
                 .items_center()
                 .text_size(10)
-                .when(hunks.length > 0, (el) =>
+                .when(isSvgFile, (el) =>
+                  el.child(
+                    h_flex()
+                      .id("detail-svg-mode-toggle")
+                      .h(22)
+                      .px(7)
+                      .gap(4)
+                      .items_center()
+                      .rounded(4)
+                      .border_1()
+                      .border_color(withAlpha(p.mauve, "66"))
+                      .bg(withAlpha(p.mauve, "1c"))
+                      .text_color(p.mauve)
+                      .font_semibold()
+                      .cursor_pointer()
+                      .tooltip(showImagePreview ? "Switch to SVG source diff" : "Switch to SVG image preview")
+                      .hover((s) => s.bg(withAlpha(p.mauve, "30")))
+                      .on_mouse_down("left", stopPropagation)
+                      .on_click((_e, cx) => pane.toggleSvgCodeMode(file.path, cx))
+                      .child(showImagePreview ? "Show Diff" : "Show Image"),
+                  ),
+                )
+                .when(!showImagePreview && hunks.length > 0, (el) =>
                   el.child(
                     h_flex()
                       .px(4)
@@ -636,14 +665,31 @@ export function renderDetailDiffPane(pane, {
             ),
         ),
     )
-    // Virtualized Diff Area
+    // Image Preview or Virtualized Diff Area
     .child(
       div()
         .flex_1()
         .min_h(0)
         .relative()
         .bg(p.crust)
-        .when(!activeDiffEntry || activeDiffEntry.loading, (el) =>
+        .when(showImagePreview, (el) =>
+          el
+            .child(
+              v_flex()
+                .id("detail-image-preview")
+                .absolute()
+                .inset_0()
+                .overflow_y_scroll()
+                .child(
+                  renderImagePreviewBlock(
+                    { file, previewEntry: activeImagePreview, compact: false },
+                    ui,
+                  ),
+                ),
+            )
+            .child(Scrollbar.vertical("detail-image-preview").absolute().inset_0()),
+        )
+        .when(!showImagePreview && (!activeDiffEntry || activeDiffEntry.loading), (el) =>
           el.child(
             div()
               .p(12)
@@ -653,7 +699,7 @@ export function renderDetailDiffPane(pane, {
               .child("Loading git diff…"),
           ),
         )
-        .when(Boolean(activeDiffEntry?.error), (el) =>
+        .when(!showImagePreview && Boolean(activeDiffEntry?.error), (el) =>
           el.child(
             div()
               .p(12)
@@ -664,7 +710,8 @@ export function renderDetailDiffPane(pane, {
           ),
         )
         .when(
-          Boolean(activeDiffEntry && !activeDiffEntry.loading && !activeDiffEntry.error),
+          !showImagePreview &&
+            Boolean(activeDiffEntry && !activeDiffEntry.loading && !activeDiffEntry.error),
           (el) =>
             el
               .child(

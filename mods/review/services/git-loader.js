@@ -10,6 +10,7 @@ import {
   countLines,
   emptyReviewDocument,
   hasStaleReviewState,
+  isImageFilePath,
   joinPosixPath,
   locationKey,
   mergeStatusAndStats,
@@ -21,6 +22,7 @@ import {
   serializeReviewDocument,
 } from "../model.js";
 import { gitRead, mutateReviewFile } from "./review-io.js";
+import { loadImagePreview } from "./image-preview.js";
 
 /**
  * Collect all currently loaded non-errored diff rows keyed by repo-relative file path.
@@ -141,6 +143,8 @@ export function refreshPaneRepo(pane, cx, manual = false) {
     pane.files = [];
     pane.reviewDoc = emptyReviewDocument();
     pane.fullDiffCache.clear();
+    pane.detailDiffCache.clear();
+    pane.imagePreviewCache.clear();
     pane.expandedTopics.clear();
     pane.expandedItemDiffs.clear();
     pane.composerTarget = null;
@@ -152,6 +156,7 @@ export function refreshPaneRepo(pane, cx, manual = false) {
   if (manual) {
     pane.actionError = null;
     pane.fullDiffCache.clear();
+    pane.imagePreviewCache.clear();
   }
 
   if (!loc.cwd) {
@@ -296,9 +301,18 @@ export function refreshPaneRepo(pane, cx, manual = false) {
       }
       pane.fullDiffCache.clear();
       pane.detailDiffCache.clear();
+      pane.imagePreviewCache.clear();
+      const neededImagePaths = new Set();
+      for (const fp of neededCompactPaths) {
+        if (isImageFilePath(fp)) neededImagePaths.add(fp);
+      }
+      if (neededDetailPath && isImageFilePath(neededDetailPath)) {
+        neededImagePaths.add(neededDetailPath);
+      }
       await Promise.all([
         ...[...neededCompactPaths].map((fp) => loadFullDiff(pane, fp, ctxKey, { fullFile: false })),
         ...(neededDetailPath ? [loadFullDiff(pane, neededDetailPath, ctxKey, { fullFile: true })] : []),
+        ...[...neededImagePaths].map((fp) => loadImagePreview(pane, fp, ctxKey)),
       ]);
 
       pane.startWatches(root, gitDir, loc.on, cx);

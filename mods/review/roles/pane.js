@@ -15,6 +15,7 @@ import {
   emptyReviewDocument,
   filterFilesForReview,
   findHunkIndices,
+  isImageFilePath,
   locationKey,
   parseReviewSettings,
   resolveCompactListScrollIndex,
@@ -25,6 +26,7 @@ import {
 } from "../model.js";
 import { createFolderWatchManager, readReviewSettingsFile, spaceAgents } from "../services/review-io.js";
 import { getLoadedDiffRowsMap, loadFullDiff, refreshPaneRepo } from "../services/git-loader.js";
+import { loadImagePreview } from "../services/image-preview.js";
 import {
   confirmDiscard,
   copyReviewPrompt,
@@ -106,6 +108,8 @@ export class PaneController {
     this.forceFullDiffKeys = new Set();
     this.fullDiffCache = new Map();
     this.detailDiffCache = new Map();
+    this.imagePreviewCache = new Map();
+    this.svgCodeModePaths = new Set();
     this.autoExpandedRepo = "";
 
     this.composerTarget = null;
@@ -190,7 +194,28 @@ export class PaneController {
 
   refresh(cx, manual = false) { refreshPaneRepo(this, cx, manual); }
   loadFullDiff(filePath, expectedCtx = this.contextKey, opts = {}) { return loadFullDiff(this, filePath, expectedCtx, opts); }
+  loadImagePreview(filePath, expectedCtx = this.contextKey) { return loadImagePreview(this, filePath, expectedCtx); }
   getLoadedDiffRowsMap() { return getLoadedDiffRowsMap(this); }
+
+  toggleSvgCodeMode(filePath, cx) {
+    if (!filePath) return;
+    const ctxKey = this.contextKey;
+    if (this.svgCodeModePaths.has(filePath)) {
+      this.svgCodeModePaths.delete(filePath);
+      if (!this.imagePreviewCache.has(filePath)) {
+        cx.spawn(async (cx) => { await this.loadImagePreview(filePath, ctxKey); cx.notify(); });
+      }
+    } else {
+      this.svgCodeModePaths.add(filePath);
+      if (!this.fullDiffCache.has(filePath)) {
+        cx.spawn(async (cx) => { await this.loadFullDiff(filePath, ctxKey); cx.notify(); });
+      }
+      if (!this.detailDiffCache.has(filePath)) {
+        cx.spawn(async (cx) => { await this.loadFullDiff(filePath, ctxKey, { fullFile: true }); cx.notify(); });
+      }
+    }
+    cx.notify();
+  }
 
   getMyPane(loc) {
     const allPanes = panes() ?? [];
@@ -255,9 +280,15 @@ export class PaneController {
     this.detailSelectedKey = entry.key;
     this.detailFocusedRowIdx = 0;
     this.forceRevealDetail = true;
+    const ctxKey = this.contextKey;
+    if (isImageFilePath(entry.filePath) && !this.imagePreviewCache.has(entry.filePath)) {
+      cx.spawn(async (cx) => {
+        await this.loadImagePreview(entry.filePath, ctxKey);
+        cx.notify();
+      });
+    }
     const cached = this.detailDiffCache.get(entry.filePath);
     if (!cached) {
-      const ctxKey = this.contextKey;
       cx.spawn(async (cx) => {
         await this.loadFullDiff(entry.filePath, ctxKey, { fullFile: true });
         const loaded = this.detailDiffCache.get(entry.filePath);
@@ -319,6 +350,9 @@ export class PaneController {
     this.expandedItemDiffs.add(diffKey);
     const ctxKey = this.contextKey;
     cx.notify();
+    if (isImageFilePath(filePath) && !this.imagePreviewCache.has(filePath)) {
+      cx.spawn(async (cx) => { await this.loadImagePreview(filePath, ctxKey); cx.notify(); });
+    }
     if (needsLiveDiff && !this.fullDiffCache.has(filePath)) {
       cx.spawn(async (cx) => { await this.loadFullDiff(filePath, ctxKey); cx.notify(); });
     }
@@ -351,6 +385,9 @@ export class PaneController {
         const ctxKey = this.contextKey;
         for (const f of visibleFiles) {
           this.expandedItemDiffs.add(`file::${f.path}`);
+          if (isImageFilePath(f.path) && !this.imagePreviewCache.has(f.path)) {
+            cx.spawn(async (cx) => { await this.loadImagePreview(f.path, ctxKey); cx.notify(); });
+          }
           if (!this.fullDiffCache.has(f.path)) {
             cx.spawn(async (cx) => { await this.loadFullDiff(f.path, ctxKey); cx.notify(); });
           }
@@ -557,6 +594,20 @@ export class PaneController {
     }
 
     const activeDiffEntry = activeEntry ? this.detailDiffCache.get(activeEntry.filePath) : null;
+    if (
+      isDetail &&
+      activeEntry &&
+      isImageFilePath(activeEntry.filePath) &&
+      !this.imagePreviewCache.has(activeEntry.filePath) &&
+      !checking()
+    ) {
+      const targetPath = activeEntry.filePath;
+      const ctxKey = this.contextKey;
+      cx.spawn(async (cx) => {
+        await this.loadImagePreview(targetPath, ctxKey);
+        cx.notify();
+      });
+    }
     if (isDetail && activeEntry && !activeDiffEntry && !checking()) {
       const targetPath = activeEntry.filePath;
       const ctxKey = this.contextKey;
