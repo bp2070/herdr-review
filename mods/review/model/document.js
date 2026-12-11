@@ -173,7 +173,8 @@ function normalizeReviewedFiles(raw) {
   for (const [key, val] of Object.entries(raw)) {
     const filePath = normalizeRepoPath(key);
     if (!filePath || !val || typeof val !== "object") continue;
-    const statSig = String(val.statSig ?? "").trim();
+    const rawStatSig = typeof val.statSig === "string" ? val.statSig : "";
+    const statSig = rawStatSig.trim() ? rawStatSig : "";
     const diffHash = String(val.diffHash ?? "").trim();
     if (!statSig && !diffHash) continue;
     const parsedTime = val.reviewedAt ? Date.parse(String(val.reviewedAt)) : NaN;

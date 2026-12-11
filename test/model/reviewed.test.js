@@ -7,6 +7,7 @@ import {
   filterFilesForReview,
   isFileReviewed,
   parseDiffLines,
+  parseReviewDocument,
   pruneCleanStateInDocument,
   setFileReviewedInDocument,
   upsertTopicsInDocument,
@@ -63,6 +64,22 @@ test("reviewedFiles persist in herdr-review.json, auto-unmark on edit, and prune
   });
 
   assert.equal(isFileReviewed(marked.doc, fileA, rowsA), true);
+  // Round-tripping through serialized JSON must preserve leading spaces in xy (" M|...")
+  const reparsed = parseReviewDocument(marked.text);
+  assert.equal(reparsed.reviewedFiles["src/a.ts"].statSig, " M|0:0|2:1|0");
+  assert.equal(isFileReviewed(reparsed, fileA, rowsA), true);
+
+  // Legacy herdr-review.json files written with trimmed statSig ("M|...") still match
+  const legacyTrimmed = parseReviewDocument(
+    JSON.stringify({
+      version: 2,
+      reviewedFiles: {
+        "src/a.ts": { statSig: "M|0:0|2:1|0", reviewedAt: "2026-11-20T18:00:00.000Z" },
+      },
+    }),
+  );
+  assert.equal(isFileReviewed(legacyTrimmed, fileA, null), true);
+
   assert.equal(isFileReviewed(marked.doc, fileB, null), false);
   assert.deepEqual(countReviewedFiles(marked.doc, [fileA, fileB], new Map([["src/a.ts", rowsA]])), {
     reviewed: 1,

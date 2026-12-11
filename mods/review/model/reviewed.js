@@ -38,7 +38,9 @@ export function isFileReviewed(doc, file, diffRows = null) {
   const entry = doc.reviewedFiles?.[file.path];
   if (!entry) return false;
   const statSig = computeFileStatSignature(file);
-  if (entry.statSig && statSig && entry.statSig !== statSig) return false;
+  if (entry.statSig && statSig && entry.statSig !== statSig && entry.statSig !== statSig.trim()) {
+    return false;
+  }
   if (Array.isArray(diffRows) && diffRows.length > 0 && entry.diffHash) {
     const currentHash = computeDiffContentHash(diffRows);
     if (currentHash && entry.diffHash !== currentHash) return false;
