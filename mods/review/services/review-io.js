@@ -85,8 +85,20 @@ export async function readReviewSettingsFile() {
 }
 
 /**
+ * Return true when every changed path reported by watchFolder is herdr-review.json (or its atomic temp file).
+ * @param {string[]} changedPaths
+ */
+export function isReviewDocOnlyWatchBatch(changedPaths = []) {
+  if (!Array.isArray(changedPaths) || changedPaths.length === 0) return false;
+  return changedPaths.every((p) => {
+    const norm = String(p ?? "").replace(/\\/g, "/");
+    return /(?:^|\/)herdr-review\.json(?:\.[^/]*\.tmp)?$/i.test(norm);
+  });
+}
+
+/**
  * Manage watchFolder handles for a repository root and optional separate gitDir (linked worktrees).
- * @param {(cx: any) => void} onChange
+ * @param {(cx: any, opts?: { reviewDocOnly?: boolean }) => void} onChange
  */
 export function createFolderWatchManager(onChange) {
   let watches = [];
@@ -138,8 +150,9 @@ export function createFolderWatchManager(onChange) {
             const changed = await w;
             watches = watches.filter((item) => item !== w);
             if (!changed.length || watchedKey !== nextKey) break;
+            const reviewDocOnly = isReviewDocOnlyWatchBatch(changed);
             await cx.sleep(110);
-            if (watchedKey === nextKey) onChange(cx);
+            if (watchedKey === nextKey) onChange(cx, { reviewDocOnly });
           }
         } catch {
           if (watchedKey === nextKey) watchedKey = "";

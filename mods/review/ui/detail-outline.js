@@ -1,7 +1,7 @@
 // Stateless Detail Mode left file/topic outline sidebar renderer.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar } from "gpui-base";
-import { isFileReviewed, withAlpha } from "../model.js";
+import { formatKeyLabel, isFileReviewed, withAlpha } from "../model.js";
 import { icon, statusBadgeColors, stopPropagation } from "./primitives.js";
 
 /**
@@ -24,6 +24,8 @@ export function renderDetailOutline(pane, {
   filesPaneActive,
 }, ui) {
   const { p, mono } = ui;
+
+  const revKey = formatKeyLabel(pane.keyMap.reviewed);
 
   const renderOutlineRow = (entry) => {
     const file = entry.gitFile;
@@ -73,28 +75,6 @@ export function renderDetailOutline(pane, {
           .min_w(0)
           .gap(5)
           .items_center()
-          .child(
-            div()
-              .id(`out-rev-${entry.key}`)
-              .size(16)
-              .flex_none()
-              .flex()
-              .items_center()
-              .justify_center()
-              .rounded(3)
-              .border_1()
-              .border_color(reviewed ? withAlpha(p.teal, "66") : p.border)
-              .bg(reviewed ? withAlpha(p.teal, "24") : "#00000000")
-              .text_color(reviewed ? p.teal : p.dim)
-              .tooltip(reviewed ? "Mark file unreviewed" : "Mark file reviewed")
-              .hover((s) => s.border_color(p.teal).text_color(p.teal))
-              .on_mouse_down("left", stopPropagation)
-              .on_click((_e, cx) => {
-                cx.stop_propagation();
-                pane.toggleFileReviewed(file, cx);
-              })
-              .when(reviewed, (el) => el.child(icon("check", 9))),
-          )
           .child(
             div()
               .w(15)
@@ -161,6 +141,36 @@ export function renderDetailOutline(pane, {
               .gap(1)
               .child(div().text_color(p.green).child(`+${file.additions}`))
               .child(div().text_color(p.red).child(`-${file.deletions}`)),
+          )
+          .child(
+            div()
+              .id(`out-rev-${entry.key}`)
+              .size(18)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded_full()
+              .border_1()
+              .border_color(reviewed ? withAlpha(p.teal, "88") : withAlpha(p.border, "aa"))
+              .bg(reviewed ? withAlpha(p.teal, "2a") : "#00000000")
+              .text_color(reviewed ? p.teal : withAlpha(p.dim, "88"))
+              .cursor_pointer()
+              .tooltip(
+                `${reviewed ? "Reviewed — click to mark unreviewed" : "Mark file reviewed"}${revKey ? ` (${revKey})` : ""}`,
+              )
+              .hover((s) =>
+                s
+                  .border_color(p.teal)
+                  .bg(withAlpha(p.teal, reviewed ? "38" : "18"))
+                  .text_color(p.teal),
+              )
+              .on_mouse_down("left", stopPropagation)
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                pane.toggleFileReviewed(file, cx);
+              })
+              .child(icon("check", 9)),
           ),
       );
   };

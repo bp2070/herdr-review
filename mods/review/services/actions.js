@@ -17,6 +17,7 @@ import {
   isFileReviewed,
   promoteDraftThreadsToOpen,
   removeTopicFromDocument,
+  setFileReviewed,
   setFileReviewedInDocument,
   setThreadStatusInDocument,
   stageAllCommandArgs,
@@ -124,29 +125,51 @@ export function toggleFileReviewed(pane, file, cx, { advanceToNextUnreviewed = f
   const statSig = computeFileStatSignature(file);
   const diffHash = loadedRows ? computeDiffContentHash(loadedRows) : "";
 
-  cx.spawn(async (cx) => {
-    try {
-      const res = await mutateReviewFile(reviewPath, on, (text) =>
-        setFileReviewedInDocument(text, file.path, nextReviewed, { statSig, diffHash }),
-      );
-      pane.reviewDoc = res.doc;
-      if (advanceToNextUnreviewed && nextReviewed && Array.isArray(detailEntries) && detailEntries.length > 1) {
-        const diffRowsByPath = pane.getLoadedDiffRowsMap();
-        const curIdx = detailEntries.findIndex((e) => e.key === pane.detailSelectedKey);
-        for (let step = 1; step < detailEntries.length; step++) {
-          const candidate = detailEntries[(Math.max(0, curIdx) + step) % detailEntries.length];
-          const candRows = diffRowsByPath.get(candidate.filePath) ?? null;
-          if (!isFileReviewed(pane.reviewDoc, candidate.gitFile, candRows)) {
-            pane.selectDetailEntry(candidate, cx);
-            break;
-          }
+  // Optimistic update so the UI responds immediately without waiting for disk/watch cycles
+  const prevDoc = pane.reviewDoc;
+  const optimistic = setFileReviewed(pane.reviewDoc, file.path, nextReviewed, { statSig, diffHash });
+  pane.reviewDoc = optimistic.doc;
+  pane.reviewDocRevision = (pane.reviewDocRevision ?? 0) + 1;
+  const writeRev = pane.reviewDocRevision;
+
+  if (advanceToNextUnreviewed && nextReviewed && Array.isArray(detailEntries) && detailEntries.length > 1) {
+    const diffRowsByPath = pane.getLoadedDiffRowsMap();
+    const curIdx = detailEntries.findIndex((e) => e.key === pane.detailSelectedKey);
+    for (let step = 1; step < detailEntries.length; step++) {
+      const candidate = detailEntries[(Math.max(0, curIdx) + step) % detailEntries.length];
+      const candRows = diffRowsByPath.get(candidate.filePath) ?? null;
+      if (!isFileReviewed(pane.reviewDoc, candidate.gitFile, candRows)) {
+        pane.selectDetailEntry(candidate, cx);
+        break;
+      }
+    }
+  }
+  cx.notify();
+
+  // Serialize writes on pane.reviewWriteChain so rapid clicks never race or flicker
+  const prior = pane.reviewWriteChain ?? Promise.resolve();
+  const nextChain = prior
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const res = await mutateReviewFile(reviewPath, on, (text) =>
+          setFileReviewedInDocument(text, file.path, nextReviewed, { statSig, diffHash }),
+        );
+        pane.lastSelfReviewWriteAt = Date.now();
+        if ((pane.reviewDocRevision ?? 0) === writeRev) {
+          pane.reviewDoc = res.doc;
+        }
+      } catch (err) {
+        pane.actionError = String(err?.message ?? err);
+        if ((pane.reviewDocRevision ?? 0) === writeRev) {
+          pane.reviewDoc = prevDoc;
         }
       }
-    } catch (err) {
-      pane.actionError = String(err?.message ?? err);
-    } finally {
-      cx.notify();
-    }
+    });
+  pane.reviewWriteChain = nextChain;
+  cx.spawn(async (cx) => {
+    await nextChain;
+    cx.notify();
   });
 }
 

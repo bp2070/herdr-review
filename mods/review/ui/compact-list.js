@@ -167,18 +167,27 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(3)
-                .text_color(reviewed ? p.teal : p.dim)
-                .when(reviewed, (el) => el.bg(withAlpha(p.teal, "22")))
+                .rounded_full()
+                .border_1()
+                .border_color(reviewed ? withAlpha(p.teal, "88") : withAlpha(p.border, "aa"))
+                .bg(reviewed ? withAlpha(p.teal, "2a") : "#00000000")
+                .text_color(reviewed ? p.teal : withAlpha(p.dim, "88"))
                 .cursor_pointer()
-                .tooltip(`${reviewed ? "Mark file unreviewed" : "Mark file reviewed"}${revKey ? ` (${revKey})` : ""}`)
-                .hover((s) => s.bg(p.surface0).text_color(p.teal))
+                .tooltip(
+                  `${reviewed ? "Reviewed — click to mark unreviewed" : "Mark file reviewed"}${revKey ? ` (${revKey})` : ""}`,
+                )
+                .hover((s) =>
+                  s
+                    .border_color(p.teal)
+                    .bg(withAlpha(p.teal, reviewed ? "38" : "18"))
+                    .text_color(p.teal),
+                )
                 .on_mouse_down("left", stopPropagation)
                 .on_click((_e, cx) => {
                   cx.stop_propagation();
                   pane.toggleFileReviewed(file, cx);
                 })
-                .child(icon("check", 10)),
+                .child(icon("check", 9)),
             )
             .child(
               div()

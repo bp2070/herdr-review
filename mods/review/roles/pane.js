@@ -61,7 +61,7 @@ export class PaneController {
   /** @param {any} p @param {any} cx */
   init(p, cx) {
     this.copyProps = p ?? {};
-    this.watchManager = createFolderWatchManager((cx) => this.refresh(cx));
+    this.watchManager = createFolderWatchManager((cx, opts) => this.refresh(cx, false, opts));
     this.handle = cx.focus_handle();
     this.listScroll = ScrollHandle.new();
     this.outlineScroll = ScrollHandle.new();
@@ -80,6 +80,9 @@ export class PaneController {
     this.files = [];
     this.limited = false;
     this.reviewDoc = emptyReviewDocument();
+    this.reviewDocRevision = 0;
+    this.reviewWriteChain = Promise.resolve();
+    this.lastSelfReviewWriteAt = 0;
     this.keyMap = parseReviewSettings("").keys;
 
     this.viewMode = "TOPIC";
@@ -193,7 +196,7 @@ export class PaneController {
     });
   }
 
-  refresh(cx, manual = false) { refreshPaneRepo(this, cx, manual); }
+  refresh(cx, manual = false, opts = {}) { refreshPaneRepo(this, cx, manual, opts); }
   loadFullDiff(filePath, expectedCtx = this.contextKey, opts = {}) { return loadFullDiff(this, filePath, expectedCtx, opts); }
   loadImagePreview(filePath, expectedCtx = this.contextKey) { return loadImagePreview(this, filePath, expectedCtx); }
   getLoadedDiffRowsMap() { return getLoadedDiffRowsMap(this); }

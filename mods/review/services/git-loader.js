@@ -123,9 +123,18 @@ export async function loadFullDiff(pane, filePath, expectedCtx = pane.contextKey
  * @param {any} pane
  * @param {any} cx
  * @param {boolean} [manual]
+ * @param {{ reviewDocOnly?: boolean }} [opts]
  */
-export function refreshPaneRepo(pane, cx, manual = false) {
+export function refreshPaneRepo(pane, cx, manual = false, { reviewDocOnly = false } = {}) {
   if (checking()) return;
+  if (
+    reviewDocOnly &&
+    !manual &&
+    pane.lastSelfReviewWriteAt &&
+    Date.now() - pane.lastSelfReviewWriteAt < 1000
+  ) {
+    return;
+  }
   pane.loadReviewSettings(cx);
   if (pane.loading || pane.mutating) {
     pane.pendingRefresh = true;
@@ -134,7 +143,8 @@ export function refreshPaneRepo(pane, cx, manual = false) {
 
   const loc = pane.currentLocation();
   const ctxKey = locationKey(loc);
-  if (ctxKey !== pane.contextKey) {
+  const sameContext = ctxKey === pane.contextKey;
+  if (!sameContext) {
     pane.contextKey = ctxKey;
     pane.root = null;
     pane.gitDir = null;
@@ -164,8 +174,33 @@ export function refreshPaneRepo(pane, cx, manual = false) {
     return;
   }
 
+  // Fast path: only herdr-review.json changed externally; reload it without wiping diff/image caches.
+  if (reviewDocOnly && !manual && sameContext && pane.reviewPath) {
+    const startRev = pane.reviewDocRevision ?? 0;
+    const reviewPath = pane.reviewPath;
+    pane.loading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const reviewRaw = await readTextFile(reviewPath, { on: loc.on }).catch(() => null);
+        if (locationKey(pane.currentLocation()) !== ctxKey) return;
+        if ((pane.reviewDocRevision ?? 0) === startRev) {
+          pane.reviewDoc = parseReviewDocument(reviewRaw ?? "");
+        }
+      } finally {
+        pane.loading = false;
+        cx.notify();
+        if (pane.pendingRefresh) {
+          pane.pendingRefresh = false;
+          refreshPaneRepo(pane, cx);
+        }
+      }
+    });
+    return;
+  }
+
   pane.loading = true;
   pane.on = loc.on;
+  const startReviewDocRev = pane.reviewDocRevision ?? 0;
   if (manual) cx.notify();
 
   cx.spawn(async (cx) => {
@@ -270,7 +305,10 @@ export function refreshPaneRepo(pane, cx, manual = false) {
         branchRes.code === 0 ? branchRes.stdout.trim() : loc.branch || (pane.hasHead ? "detached" : "main");
       pane.files = files;
       pane.limited = parsedStatus.limited;
-      pane.reviewDoc = reviewDoc;
+      // Do not clobber a newer local optimistic reviewDoc mutation (e.g. Mark Reviewed click)
+      if ((pane.reviewDocRevision ?? 0) === startReviewDocRev) {
+        pane.reviewDoc = reviewDoc;
+      }
       pane.error = null;
 
       if (pane.autoExpandedRepo !== root) {
