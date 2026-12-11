@@ -2,13 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   annotateFullFileHunks,
+  buildCompactListRows,
   buildDetailFileList,
+  buildDetailOutlineRows,
   buildEditorLaunchArgv,
   buildTopicGroups,
   findHunkIndices,
   findHunkSpans,
   parseDiffLines,
+  resolveCompactListScrollIndex,
   resolveDetailMode,
+  resolveDetailOutlineScrollIndex,
   resolveTargetLineForRow,
   stepHunkIndex,
 } from "../../mods/review/model.js";
@@ -107,4 +111,115 @@ test("buildEditorLaunchArgv launches via shell profile with $VISUAL/$EDITOR supp
   assert.equal(posixArgv[1], "-lc");
   assert.equal(posixArgv[4], "src/app.ts");
   assert.equal(posixArgv[5], "17");
+});
+
+test("buildCompactListRows and resolveCompactListScrollIndex flatten expanded topics for per-row scrolling", () => {
+  const files = [
+    { path: "src/a.ts", name: "a.ts", dir: "src/", xy: " M", additions: 1, deletions: 0, hasStaged: false, hasUnstaged: true, staged: false },
+    { path: "src/b.ts", name: "b.ts", dir: "src/", xy: " M", additions: 2, deletions: 0, hasStaged: false, hasUnstaged: true, staged: false },
+    { path: "src/c.ts", name: "c.ts", dir: "src/", xy: " M", additions: 3, deletions: 0, hasStaged: false, hasUnstaged: true, staged: false },
+  ];
+  const topics = [
+    {
+      id: "tpc-1",
+      title: "Core",
+      rationale: "Explains why",
+      files: [{ filePath: "src/a.ts" }, { filePath: "src/b.ts" }],
+    },
+  ];
+  const groups = buildTopicGroups(files, topics, []);
+
+  // Expanded first topic (has rationale meta + 2 files), collapsed second (Unattributed)
+  const topicRows = buildCompactListRows({
+    topicGroups: groups,
+    visibleFiles: files,
+    viewMode: "TOPIC",
+    expandedTopics: new Set(["tpc-1"]),
+  });
+  assert.deepEqual(
+    topicRows.map((r) => [r.kind, r.navKey]),
+    [
+      ["topic-header", "topic::tpc-1"],
+      ["topic-meta", null],
+      ["topic-file", "item::tpc-1::src/a.ts"],
+      ["topic-file", "item::tpc-1::src/b.ts"],
+      ["topic-header", `topic::${groups[1].id}`],
+    ],
+  );
+  assert.equal(resolveCompactListScrollIndex(topicRows, "topic::tpc-1"), 0);
+  assert.equal(resolveCompactListScrollIndex(topicRows, "item::tpc-1::src/a.ts"), 2);
+  assert.equal(resolveCompactListScrollIndex(topicRows, "item::tpc-1::src/b.ts"), 3);
+  assert.equal(resolveCompactListScrollIndex(topicRows, `topic::${groups[1].id}`), 4);
+  assert.equal(resolveCompactListScrollIndex(topicRows, "missing"), -1);
+
+  // FILE mode maps 1-to-1 with visibleFiles
+  const fileRows = buildCompactListRows({
+    topicGroups: groups,
+    visibleFiles: files,
+    viewMode: "FILE",
+  });
+  assert.equal(fileRows.length, 3);
+  assert.equal(resolveCompactListScrollIndex(fileRows, "item::file::src/a.ts"), 0);
+  assert.equal(resolveCompactListScrollIndex(fileRows, "item::file::src/c.ts"), 2);
+});
+
+test("buildDetailOutlineRows and resolveDetailOutlineScrollIndex flatten topics and files for per-row scrolling", () => {
+  const files = [
+    { path: "src/a.ts", name: "a.ts", dir: "src/", xy: " M", additions: 1, deletions: 0, hasStaged: false, hasUnstaged: true, staged: false },
+    { path: "src/b.ts", name: "b.ts", dir: "src/", xy: " M", additions: 2, deletions: 0, hasStaged: false, hasUnstaged: true, staged: false },
+    { path: "src/c.ts", name: "c.ts", dir: "src/", xy: " M", additions: 3, deletions: 0, hasStaged: false, hasUnstaged: true, staged: false },
+  ];
+  const topics = [
+    {
+      id: "tpc-1",
+      title: "Core",
+      files: [{ filePath: "src/a.ts" }, { filePath: "src/b.ts" }],
+    },
+  ];
+  const groups = buildTopicGroups(files, topics, []);
+  const topicEntries = buildDetailFileList({
+    topicGroups: groups,
+    visibleFiles: files,
+    topics,
+    threads: [],
+    viewMode: "TOPIC",
+  });
+
+  const outlineRows = buildDetailOutlineRows({
+    topicGroups: groups,
+    detailEntries: topicEntries,
+    viewMode: "TOPIC",
+  });
+  assert.deepEqual(
+    outlineRows.map((r) => [r.kind, r.key]),
+    [
+      ["topic", "topic::tpc-1"],
+      ["file", "tpc-1::src/a.ts"],
+      ["file", "tpc-1::src/b.ts"],
+      ["topic", `topic::${groups[1].id}`],
+      ["file", `${groups[1].id}::src/c.ts`],
+    ],
+  );
+  // First file under top topic header reveals index 0 so the top header stays visible
+  assert.equal(resolveDetailOutlineScrollIndex(outlineRows, "tpc-1::src/a.ts"), 0);
+  assert.equal(resolveDetailOutlineScrollIndex(outlineRows, "tpc-1::src/b.ts"), 2);
+  assert.equal(resolveDetailOutlineScrollIndex(outlineRows, `${groups[1].id}::src/c.ts`), 4);
+  assert.equal(resolveDetailOutlineScrollIndex(outlineRows, "missing"), -1);
+
+  // FILE mode maps 1-to-1 with detailEntries
+  const fileEntries = buildDetailFileList({
+    topicGroups: groups,
+    visibleFiles: files,
+    topics,
+    threads: [],
+    viewMode: "FILE",
+  });
+  const fileOutlineRows = buildDetailOutlineRows({
+    topicGroups: groups,
+    detailEntries: fileEntries,
+    viewMode: "FILE",
+  });
+  assert.equal(resolveDetailOutlineScrollIndex(fileOutlineRows, "file::src/a.ts"), 0);
+  assert.equal(resolveDetailOutlineScrollIndex(fileOutlineRows, "file::src/b.ts"), 1);
+  assert.equal(resolveDetailOutlineScrollIndex(fileOutlineRows, "file::src/c.ts"), 2);
 });

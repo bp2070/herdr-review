@@ -180,6 +180,7 @@ test("handlePaneKeyDown dispatches Compact Mode selection wrapping and item acti
   press(" "); // stage topic
   press("j"); // move to file row
   assert.equal(pane.compactSelectedKey, "item::tpc-1::src/a.ts");
+  assert.equal(pane.forceRevealCompact, true);
   press("enter"); // toggle file diff
   press("v"); // reviewed
   press("o"); // floating editor
@@ -189,7 +190,6 @@ test("handlePaneKeyDown dispatches Compact Mode selection wrapping and item acti
   assert.deepEqual(pane.calls, [
     ["toggleTopicExpand", "tpc-1"],
     ["toggleStageTopic", "tpc-1"],
-    ["scroll", 0],
     ["toggleItemDiff", "tpc-1::src/a.ts", "src/a.ts", true],
     ["toggleFileReviewed", "src/a.ts", false],
     ["openInFloatingNvim", "src/a.ts", 10],

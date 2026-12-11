@@ -184,6 +184,85 @@ export function buildCompactNavItems({
   return items;
 }
 
+/**
+ * Build the flat list of direct-child row descriptors rendered inside the Compact Mode
+ * scroll container so `ScrollHandle.scroll_to_item(index)` can target every topic header
+ * and every expanded file row individually.
+ */
+export function buildCompactListRows({
+  topicGroups = [],
+  visibleFiles = [],
+  viewMode = "TOPIC",
+  expandedTopics = new Set(),
+  composerTargetKey = null,
+} = {}) {
+  const rows = [];
+  if (viewMode === "TOPIC") {
+    for (let ti = 0; ti < topicGroups.length; ti++) {
+      const group = topicGroups[ti];
+      const isExpanded = expandedTopics instanceof Set && expandedTopics.has(group.id);
+      const topicCommentKey = `topic-cmt::${group.id}`;
+      const hasMeta =
+        isExpanded &&
+        Boolean(
+          group.rationale ||
+            group.agentName ||
+            (group.isUnattributed && group.items.length > 0) ||
+            composerTargetKey === topicCommentKey ||
+            (Array.isArray(group.topicThreads) && group.topicThreads.length > 0),
+        );
+      const hasBody = isExpanded && (hasMeta || group.items.length > 0);
+      rows.push({
+        kind: "topic-header",
+        navKey: `topic::${group.id}`,
+        group,
+        topicIndex: ti,
+        isExpanded,
+        hasBody,
+      });
+      if (hasMeta) {
+        rows.push({
+          kind: "topic-meta",
+          navKey: null,
+          group,
+          topicIndex: ti,
+          isLastInTopic: group.items.length === 0,
+        });
+      }
+      if (isExpanded) {
+        for (let ii = 0; ii < group.items.length; ii++) {
+          const item = group.items[ii];
+          rows.push({
+            kind: "topic-file",
+            navKey: `item::${group.id}::${item.filePath}`,
+            group,
+            topicIndex: ti,
+            item,
+            itemIndex: ii,
+            isFirstInBody: !hasMeta && ii === 0,
+            isLastInTopic: ii === group.items.length - 1,
+          });
+        }
+      }
+    }
+    return rows;
+  }
+
+  for (const file of visibleFiles) {
+    rows.push({
+      kind: "file",
+      navKey: `item::file::${file.path}`,
+      file,
+    });
+  }
+  return rows;
+}
+
+export function resolveCompactListScrollIndex(compactRows = [], selectedKey = null) {
+  if (!selectedKey || !Array.isArray(compactRows) || compactRows.length === 0) return -1;
+  return compactRows.findIndex((row) => row.navKey === selectedKey);
+}
+
 export function buildGitCommitCommands({ subject, body = "", hasStagedFiles = false } = {}) {
   const cleanSubject = String(subject ?? "").trim();
   if (!cleanSubject) return [];

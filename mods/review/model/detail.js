@@ -74,6 +74,65 @@ export function buildDetailFileList({
   return entries;
 }
 
+/**
+ * Build the flat list of direct-child row descriptors rendered inside the Detail Mode
+ * outline scroll container so `ScrollHandle.scroll_to_item(index)` can target every file row.
+ */
+export function buildDetailOutlineRows({
+  topicGroups = [],
+  detailEntries = [],
+  viewMode = "TOPIC",
+} = {}) {
+  const rows = [];
+  if (viewMode === "TOPIC") {
+    const entriesByTopic = new Map();
+    for (const entry of detailEntries) {
+      const list = entriesByTopic.get(entry.topicId) ?? [];
+      list.push(entry);
+      entriesByTopic.set(entry.topicId, list);
+    }
+    for (let ti = 0; ti < topicGroups.length; ti++) {
+      const group = topicGroups[ti];
+      const groupEntries = entriesByTopic.get(group.id) ?? [];
+      if (groupEntries.length === 0) continue;
+      rows.push({
+        kind: "topic",
+        key: `topic::${group.id}`,
+        group,
+        topicIndex: ti,
+        entries: groupEntries,
+        isFirst: rows.length === 0,
+      });
+      for (const entry of groupEntries) {
+        rows.push({
+          kind: "file",
+          key: entry.key,
+          entry,
+        });
+      }
+    }
+    return rows;
+  }
+
+  for (const entry of detailEntries) {
+    rows.push({
+      kind: "file",
+      key: entry.key,
+      entry,
+    });
+  }
+  return rows;
+}
+
+export function resolveDetailOutlineScrollIndex(outlineRows = [], selectedKey = null) {
+  if (!selectedKey || !Array.isArray(outlineRows) || outlineRows.length === 0) return -1;
+  const idx = outlineRows.findIndex((row) => row.kind === "file" && row.key === selectedKey);
+  if (idx < 0) return -1;
+  // When selecting the very first file under the top topic header, reveal index 0 so the header stays in view too.
+  if (idx === 1 && outlineRows[0]?.kind === "topic") return 0;
+  return idx;
+}
+
 export function annotateFullFileHunks(rows = [], mergeGap = 3) {
   if (!Array.isArray(rows) || rows.length === 0) return [];
 

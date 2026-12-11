@@ -86,6 +86,7 @@ export {
 } from "./model/grouping.js";
 
 export {
+  buildCompactListRows,
   buildCompactNavItems,
   buildGitCommitCommands,
   computeFooterCounts,
@@ -93,15 +94,18 @@ export {
   deriveOverviewInfo,
   formatRelativeTime,
   formatReviewDispatchPrompt,
+  resolveCompactListScrollIndex,
 } from "./model/derive.js";
 
 export {
   annotateFullFileHunks,
   buildDetailFileList,
+  buildDetailOutlineRows,
   buildEditorLaunchArgv,
   findHunkIndices,
   findHunkSpans,
   resolveDetailMode,
+  resolveDetailOutlineScrollIndex,
   resolveTargetLineForRow,
   stepHunkIndex,
 } from "./model/detail.js";

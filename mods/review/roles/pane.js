@@ -5,8 +5,10 @@ import { checking, focused, nextCommand, panes, run, shared, spaces } from "herd
 import {
   MOD_NAME,
   SHARED_BUMP_KEY,
+  buildCompactListRows,
   buildCompactNavItems,
   buildDetailFileList,
+  buildDetailOutlineRows,
   buildTopicGroups,
   computeFooterCounts,
   countReviewedFiles,
@@ -15,7 +17,9 @@ import {
   findHunkIndices,
   locationKey,
   parseReviewSettings,
+  resolveCompactListScrollIndex,
   resolveDetailMode,
+  resolveDetailOutlineScrollIndex,
   resolveWorkspaceLocation,
   stepHunkIndex,
 } from "../model.js";
@@ -41,7 +45,7 @@ import {
 import { handlePaneKeyDown } from "../input/keymap-handler.js";
 import { createUiContext } from "../ui/primitives.js";
 import { renderOverviewCard, renderReviewDispatchBar } from "../ui/overview.js";
-import { renderByFileRow, renderTopicGroupCard } from "../ui/compact-list.js";
+import { renderCompactListRow } from "../ui/compact-list.js";
 import { renderDetailWorkspace } from "../ui/detail-diff.js";
 import {
   renderActionErrorBanner,
@@ -89,6 +93,12 @@ export class PaneController {
     this.detailSelectedKey = null;
     this.compactSelectedKey = null;
     this.detailFocusedRowIdx = 0;
+    this.revealedCompactKey = null;
+    this.revealedCompactIdx = -1;
+    this.forceRevealCompact = false;
+    this.revealedDetailKey = null;
+    this.revealedDetailIdx = -1;
+    this.forceRevealDetail = false;
     this.openingNvim = false;
 
     this.expandedTopics = new Set();
@@ -244,6 +254,7 @@ export class PaneController {
     if (!entry) return;
     this.detailSelectedKey = entry.key;
     this.detailFocusedRowIdx = 0;
+    this.forceRevealDetail = true;
     const cached = this.detailDiffCache.get(entry.filePath);
     if (!cached) {
       const ctxKey = this.contextKey;
@@ -470,6 +481,18 @@ export class PaneController {
       viewMode: this.viewMode,
       expandedTopics: this.expandedTopics,
     });
+    const compactListRows = buildCompactListRows({
+      topicGroups,
+      visibleFiles,
+      viewMode: this.viewMode,
+      expandedTopics: this.expandedTopics,
+      composerTargetKey: this.composerTarget?.key ?? null,
+    });
+    const detailOutlineRows = buildDetailOutlineRows({
+      topicGroups,
+      detailEntries,
+      viewMode: this.viewMode,
+    });
 
     if (
       !isDetail &&
@@ -484,6 +507,53 @@ export class PaneController {
     if (isDetail && activeEntry && this.detailSelectedKey !== activeEntry.key) {
       this.detailSelectedKey = activeEntry.key;
       this.detailFocusedRowIdx = 0;
+    }
+
+    if (isDetail) {
+      this.revealedCompactKey = null;
+      this.revealedCompactIdx = -1;
+      this.forceRevealCompact = false;
+      const detailKey = activeEntry?.key ?? null;
+      const outlineIdx = resolveDetailOutlineScrollIndex(detailOutlineRows, detailKey);
+      if (
+        !checking() &&
+        (this.forceRevealDetail ||
+          detailKey !== this.revealedDetailKey ||
+          outlineIdx !== this.revealedDetailIdx)
+      ) {
+        this.revealedDetailKey = detailKey;
+        this.revealedDetailIdx = outlineIdx;
+        this.forceRevealDetail = false;
+        if (outlineIdx >= 0) {
+          try {
+            this.outlineScroll.scroll_to_item(outlineIdx);
+          } catch {
+            // ignore scroll before layout
+          }
+        }
+      }
+    } else {
+      this.revealedDetailKey = null;
+      this.revealedDetailIdx = -1;
+      this.forceRevealDetail = false;
+      const compactIdx = resolveCompactListScrollIndex(compactListRows, this.compactSelectedKey);
+      if (
+        !checking() &&
+        (this.forceRevealCompact ||
+          this.compactSelectedKey !== this.revealedCompactKey ||
+          compactIdx !== this.revealedCompactIdx)
+      ) {
+        this.revealedCompactKey = this.compactSelectedKey;
+        this.revealedCompactIdx = compactIdx;
+        this.forceRevealCompact = false;
+        if (compactIdx >= 0) {
+          try {
+            this.listScroll.scroll_to_item(compactIdx);
+          } catch {
+            // ignore scroll before layout
+          }
+        }
+      }
     }
 
     const activeDiffEntry = activeEntry ? this.detailDiffCache.get(activeEntry.filePath) : null;
@@ -519,7 +589,9 @@ export class PaneController {
       topicGroups,
       visibleFiles,
       detailEntries,
+      detailOutlineRows,
       compactNavItems,
+      compactListRows,
       activeEntry,
       activeDiffEntry,
       activeRows,
@@ -573,19 +645,11 @@ export class PaneController {
                 .inset_0()
                 .overflow_y_scroll()
                 .p(6)
-                .gap(5)
-                .when(this.viewMode === "TOPIC", (list) =>
-                  list.children(
-                    state.topicGroups.map((group, idx) => renderTopicGroupCard(this, group, idx, ui)),
-                  ),
+                .when(this.viewMode === "FILE", (list) => list.gap(5))
+                .children(
+                  state.compactListRows.map((row) => renderCompactListRow(this, row, ui)),
                 )
-                .when(this.viewMode === "FILE", (list) =>
-                  list.children(state.visibleFiles.map((f) => renderByFileRow(this, f, ui))),
-                )
-                .when(
-                  (this.viewMode === "TOPIC" && state.topicGroups.length === 0) ||
-                    (this.viewMode === "FILE" && state.visibleFiles.length === 0),
-                  (list) =>
+                .when(state.compactListRows.length === 0, (list) =>
                     list.child(
                       v_flex()
                         .w_full()

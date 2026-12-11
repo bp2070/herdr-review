@@ -17,8 +17,8 @@ import { icon, statusBadgeColors, stopPropagation } from "./primitives.js";
  * @param {import("./primitives.js").UiThemeContext} ui
  */
 export function renderDetailOutline(pane, {
-  topicGroups,
   detailEntries,
+  detailOutlineRows,
   activeEntry,
   diffRowsByPath,
   filesPaneActive,
@@ -150,84 +150,65 @@ export function renderDetailOutline(pane, {
       );
   };
 
-  const outlineChildren = [];
-  if (pane.viewMode === "TOPIC") {
-    const entriesByTopic = new Map();
-    for (const e of detailEntries) {
-      const list = entriesByTopic.get(e.topicId) ?? [];
-      list.push(e);
-      entriesByTopic.set(e.topicId, list);
-    }
-    for (let ti = 0; ti < topicGroups.length; ti++) {
-      const group = topicGroups[ti];
-      const groupEntries = entriesByTopic.get(group.id) ?? [];
-      if (groupEntries.length === 0) continue;
+  const outlineChildren = (detailOutlineRows ?? []).map((row) => {
+    if (row.kind === "topic") {
+      const { group, topicIndex: ti, entries: groupEntries, isFirst } = row;
       const reviewedInGroup = groupEntries.filter((e) =>
         isFileReviewed(pane.reviewDoc, e.gitFile, diffRowsByPath.get(e.filePath) ?? null),
       ).length;
 
-      outlineChildren.push(
-        v_flex()
-          .id(`out-tpc-${group.id}`)
-          .w_full()
-          .gap(2)
-          .pb(4)
-          .child(
-            h_flex()
-              .px(5)
-              .py(3)
-              .gap(5)
-              .items_center()
-              .justify_between()
-              .rounded(4)
-              .bg(withAlpha(p.surface0, "88"))
-              .child(
-                h_flex()
-                  .flex_1()
-                  .min_w(0)
-                  .gap(5)
-                  .items_center()
-                  .child(
-                    div()
-                      .px(4)
-                      .py(0.5)
-                      .flex_none()
-                      .rounded(3)
-                      .bg(group.isUnattributed ? p.mantle : withAlpha(p.mauve, "24"))
-                      .font_family(mono)
-                      .text_size(8.5)
-                      .font_semibold()
-                      .text_color(group.isUnattributed ? p.dim : p.mauve)
-                      .child(group.isUnattributed ? "Other" : `T${ti + 1}`),
-                  )
-                  .child(
-                    div()
-                      .flex_1()
-                      .min_w(0)
-                      .truncate()
-                      .text_size(10.5)
-                      .font_semibold()
-                      .text_color(group.isUnattributed ? p.subtext : p.text)
-                      .child(group.title),
-                  ),
-              )
-              .child(
-                div()
-                  .flex_none()
-                  .font_family(mono)
-                  .text_size(9)
-                  .text_color(reviewedInGroup === groupEntries.length ? p.teal : p.dim)
-                  .child(`${reviewedInGroup}/${groupEntries.length}`),
-              ),
-          )
-          .children(groupEntries.map(renderOutlineRow)),
-      );
+      return h_flex()
+        .id(`out-tpc-${group.id}`)
+        .w_full()
+        .when(!isFirst, (el) => el.mt(4))
+        .px(5)
+        .py(3)
+        .gap(5)
+        .items_center()
+        .justify_between()
+        .rounded(4)
+        .bg(withAlpha(p.surface0, "88"))
+        .child(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(5)
+            .items_center()
+            .child(
+              div()
+                .px(4)
+                .py(0.5)
+                .flex_none()
+                .rounded(3)
+                .bg(group.isUnattributed ? p.mantle : withAlpha(p.mauve, "24"))
+                .font_family(mono)
+                .text_size(8.5)
+                .font_semibold()
+                .text_color(group.isUnattributed ? p.dim : p.mauve)
+                .child(group.isUnattributed ? "Other" : `T${ti + 1}`),
+            )
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .truncate()
+                .text_size(10.5)
+                .font_semibold()
+                .text_color(group.isUnattributed ? p.subtext : p.text)
+                .child(group.title),
+            ),
+        )
+        .child(
+          div()
+            .flex_none()
+            .font_family(mono)
+            .text_size(9)
+            .text_color(reviewedInGroup === groupEntries.length ? p.teal : p.dim)
+            .child(`${reviewedInGroup}/${groupEntries.length}`),
+        );
     }
-  } else {
-    for (const entry of detailEntries) {
-      outlineChildren.push(renderOutlineRow(entry));
-    }
-  }
+    return renderOutlineRow(row.entry);
+  });
 
   return v_flex()
     .w(265)
@@ -283,7 +264,7 @@ export function renderDetailOutline(pane, {
             .inset_0()
             .overflow_y_scroll()
             .p(5)
-            .gap(3)
+            .gap(2)
             .children(outlineChildren)
             .when(outlineChildren.length === 0, (el) =>
               el.child(

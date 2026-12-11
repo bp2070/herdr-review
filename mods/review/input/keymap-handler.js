@@ -198,22 +198,7 @@ export function handleCompactKey(pane, e, cx, {
           : (curIdx + delta + compactNavItems.length) % compactNavItems.length;
       const nextItem = compactNavItems[nextIdx];
       pane.compactSelectedKey = nextItem.key;
-      if (pane.viewMode === "TOPIC") {
-        const cardIdx = topicGroups.findIndex((g) => g.id === nextItem.topicId);
-        if (cardIdx >= 0) {
-          try {
-            pane.listScroll.scroll_to_item(cardIdx);
-          } catch {
-            // ignore before layout
-          }
-        }
-      } else {
-        try {
-          pane.listScroll.scroll_to_item(nextIdx);
-        } catch {
-          // ignore before layout
-        }
-      }
+      pane.forceRevealCompact = true;
       cx.notify();
     }
     cx.stop_propagation();

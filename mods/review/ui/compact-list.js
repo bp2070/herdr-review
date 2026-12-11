@@ -323,16 +323,23 @@ export function renderFileItemRow(pane, { topicId, item }, ui) {
     });
 }
 
+function topicCardBorderColor(pane, group, isExpanded, p) {
+  const isCompactSelected = pane.compactSelectedKey === `topic::${group.id}`;
+  return isCompactSelected
+    ? p.mauve
+    : isExpanded
+      ? group.isUnattributed
+        ? p.input
+        : withAlpha(p.mauve, "77")
+      : p.border;
+}
+
 /**
- * Render a collapsible Change Topic accordion card (or Unattributed bucket card).
- * @param {any} pane
- * @param {any} group
- * @param {number} topicIndex
- * @param {import("./primitives.js").UiThemeContext} ui
+ * Render the header slice of a Change Topic card (direct child of `git-review-list`).
  */
-export function renderTopicGroupCard(pane, group, topicIndex, ui) {
-  const { p, mono, nowMs } = ui;
-  const isExpanded = pane.expandedTopics.has(group.id);
+function renderTopicHeaderSlice(pane, row, ui) {
+  const { p, mono } = ui;
+  const { group, topicIndex, isExpanded, hasBody } = row;
   const isCompactSelected = pane.compactSelectedKey === `topic::${group.id}`;
   const topicCommentKey = `topic-cmt::${group.id}`;
 
@@ -343,21 +350,16 @@ export function renderTopicGroupCard(pane, group, topicIndex, ui) {
       : "square";
   const checkColor = group.staged ? p.green : group.partiallyStaged ? p.yellow : p.dim;
   const stageKey = formatKeyLabel(pane.keyMap.stage);
+  const borderColor = topicCardBorderColor(pane, group, isExpanded, p);
 
   return v_flex()
     .id(`topic-card-${group.id}`)
     .w_full()
-    .rounded(6)
-    .border_1()
-    .border_color(
-      isCompactSelected
-        ? p.mauve
-        : isExpanded
-          ? group.isUnattributed
-            ? p.input
-            : withAlpha(p.mauve, "77")
-          : p.border,
-    )
+    .overflow_hidden()
+    .when(topicIndex > 0, (el) => el.mt(5))
+    .when(!hasBody, (el) => el.rounded(6).border_1())
+    .when(hasBody, (el) => el.rounded_t(6).border_t(1).border_l(1).border_r(1))
+    .border_color(borderColor)
     .bg(isExpanded ? withAlpha(p.mantle, "ee") : withAlpha(p.mantle, "88"))
     .child(
       h_flex()
@@ -505,104 +507,155 @@ export function renderTopicGroupCard(pane, group, topicIndex, ui) {
               ),
             ),
         ),
-    )
-    .when(isExpanded, (el) =>
-      el.child(
-        h_flex()
-          .w_full()
-          .pl(12)
-          .pr(6)
-          .pb(6)
-          .pt(2)
-          .gap(8)
-          .child(div().w(1).flex_none().bg(p.border))
-          .child(
-            v_flex()
-              .flex_1()
-              .min_w(0)
-              .gap(5)
-              .when(Boolean(group.rationale || group.agentName), (r) =>
-                r.child(
-                  h_flex()
-                    .w_full()
-                    .items_start()
-                    .justify_between()
-                    .gap(8)
-                    .px(2)
-                    .when(Boolean(group.rationale), (rt) =>
-                      rt.child(
-                        div()
-                          .flex_1()
-                          .min_w(0)
-                          .text_size(11)
-                          .text_color(p.subtext)
-                          .child(group.rationale),
-                      ),
-                    )
-                    .when(Boolean(group.agentName), (ag) =>
-                      ag.child(
-                        h_flex()
-                          .flex_none()
-                          .gap(4)
-                          .font_family(mono)
-                          .text_size(9.5)
-                          .text_color(p.dim)
-                          .child(div().text_color(p.mauve).font_semibold().child(group.agentName))
-                          .when(Boolean(formatRelativeTime(group.timestamp, nowMs)), (tm) =>
-                            tm
-                              .child(div().child("•"))
-                              .child(div().child(formatRelativeTime(group.timestamp, nowMs))),
-                          ),
-                      ),
-                    ),
+    );
+}
+
+/**
+ * Render the metadata/threads slice of an expanded Change Topic card (direct child of `git-review-list`).
+ */
+function renderTopicMetaSlice(pane, row, ui) {
+  const { p, mono, nowMs } = ui;
+  const { group, isLastInTopic } = row;
+  const topicCommentKey = `topic-cmt::${group.id}`;
+  const borderColor = topicCardBorderColor(pane, group, true, p);
+
+  return h_flex()
+    .id(`topic-meta-${group.id}`)
+    .w_full()
+    .pl(12)
+    .pr(6)
+    .pt(2)
+    .pb(isLastInTopic ? 6 : 5)
+    .gap(8)
+    .bg(withAlpha(p.mantle, "ee"))
+    .border_l(1)
+    .border_r(1)
+    .when(isLastInTopic, (el) => el.border_b(1).rounded_b(6))
+    .border_color(borderColor)
+    .child(div().w(1).flex_none().bg(p.border))
+    .child(
+      v_flex()
+        .flex_1()
+        .min_w(0)
+        .gap(5)
+        .when(Boolean(group.rationale || group.agentName), (r) =>
+          r.child(
+            h_flex()
+              .w_full()
+              .items_start()
+              .justify_between()
+              .gap(8)
+              .px(2)
+              .when(Boolean(group.rationale), (rt) =>
+                rt.child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .text_size(11)
+                    .text_color(p.subtext)
+                    .child(group.rationale),
                 ),
               )
-              .when(group.isUnattributed && group.items.length > 0, (u) =>
-                u.child(
+              .when(Boolean(group.agentName), (ag) =>
+                ag.child(
                   h_flex()
-                    .px(2)
-                    .child(
-                      h_flex()
-                        .id("group-unattributed-btn")
-                        .h(20)
-                        .px(7)
-                        .gap(4)
-                        .items_center()
-                        .rounded(4)
-                        .border_1()
-                        .border_color(withAlpha(p.mauve, "55"))
-                        .bg(withAlpha(p.mauve, "1f"))
-                        .font_family(mono)
-                        .text_size(9.5)
-                        .text_color(p.mauve)
-                        .cursor_pointer()
-                        .tooltip("Create a Change Topic from these unattributed files")
-                        .hover((s) => s.bg(withAlpha(p.mauve, "33")))
-                        .on_mouse_down("left", stopPropagation)
-                        .on_click(() =>
-                          pane.openAddTopicModal(group.items.map((it) => it.filePath)),
-                        )
-                        .child(icon("plus", 9))
-                        .child("Group into Topic"),
+                    .flex_none()
+                    .gap(4)
+                    .font_family(mono)
+                    .text_size(9.5)
+                    .text_color(p.dim)
+                    .child(div().text_color(p.mauve).font_semibold().child(group.agentName))
+                    .when(Boolean(formatRelativeTime(group.timestamp, nowMs)), (tm) =>
+                      tm
+                        .child(div().child("•"))
+                        .child(div().child(formatRelativeTime(group.timestamp, nowMs))),
                     ),
-                ),
-              )
-              .when(pane.composerTarget?.key === topicCommentKey, (c) =>
-                c.child(renderInlineComposer(pane, topicCommentKey, ui)),
-              )
-              .children(
-                group.topicThreads
-                  .map((t) => renderThreadCard(pane, t, `tp-${group.id}`, ui))
-                  .filter(Boolean),
-              )
-              .children(
-                group.items.map((item) =>
-                  renderFileItemRow(pane, { topicId: group.id, item }, ui),
                 ),
               ),
           ),
-      ),
+        )
+        .when(group.isUnattributed && group.items.length > 0, (u) =>
+          u.child(
+            h_flex()
+              .px(2)
+              .child(
+                h_flex()
+                  .id("group-unattributed-btn")
+                  .h(20)
+                  .px(7)
+                  .gap(4)
+                  .items_center()
+                  .rounded(4)
+                  .border_1()
+                  .border_color(withAlpha(p.mauve, "55"))
+                  .bg(withAlpha(p.mauve, "1f"))
+                  .font_family(mono)
+                  .text_size(9.5)
+                  .text_color(p.mauve)
+                  .cursor_pointer()
+                  .tooltip("Create a Change Topic from these unattributed files")
+                  .hover((s) => s.bg(withAlpha(p.mauve, "33")))
+                  .on_mouse_down("left", stopPropagation)
+                  .on_click(() =>
+                    pane.openAddTopicModal(group.items.map((it) => it.filePath)),
+                  )
+                  .child(icon("plus", 9))
+                  .child("Group into Topic"),
+              ),
+          ),
+        )
+        .when(pane.composerTarget?.key === topicCommentKey, (c) =>
+          c.child(renderInlineComposer(pane, topicCommentKey, ui)),
+        )
+        .children(
+          group.topicThreads
+            .map((t) => renderThreadCard(pane, t, `tp-${group.id}`, ui))
+            .filter(Boolean),
+        ),
     );
+}
+
+/**
+ * Render a single file slice of an expanded Change Topic card (direct child of `git-review-list`).
+ */
+function renderTopicFileSlice(pane, row, ui) {
+  const { p } = ui;
+  const { group, item, isFirstInBody, isLastInTopic } = row;
+  const borderColor = topicCardBorderColor(pane, group, true, p);
+
+  return h_flex()
+    .id(`topic-file-slot-${group.id}::${item.filePath}`)
+    .w_full()
+    .pl(12)
+    .pr(6)
+    .pt(isFirstInBody ? 2 : 0)
+    .pb(isLastInTopic ? 6 : 5)
+    .gap(8)
+    .bg(withAlpha(p.mantle, "ee"))
+    .border_l(1)
+    .border_r(1)
+    .when(isLastInTopic, (el) => el.border_b(1).rounded_b(6))
+    .border_color(borderColor)
+    .child(div().w(1).flex_none().bg(p.border))
+    .child(
+      div()
+        .flex_1()
+        .min_w(0)
+        .child(renderFileItemRow(pane, { topicId: group.id, item }, ui)),
+    );
+}
+
+/**
+ * Render a flattened Compact Mode list row descriptor (direct child of `git-review-list`).
+ * @param {any} pane
+ * @param {any} row
+ * @param {import("./primitives.js").UiThemeContext} ui
+ */
+export function renderCompactListRow(pane, row, ui) {
+  if (row.kind === "topic-header") return renderTopicHeaderSlice(pane, row, ui);
+  if (row.kind === "topic-meta") return renderTopicMetaSlice(pane, row, ui);
+  if (row.kind === "topic-file") return renderTopicFileSlice(pane, row, ui);
+  return renderByFileRow(pane, row.file, ui);
 }
 
 /**
