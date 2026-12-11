@@ -251,10 +251,13 @@ export class PaneController {
       }
       if (!this.handle.is_focused()) this.handle.focus();
     };
-    tryFocus();
-    cx.timer.after(45, () => {
+    // Never call FocusHandle.focus() synchronously during render/layout; defer to a timer task.
+    cx.timer.after(0, () => {
       tryFocus();
-      cx.timer.after(160, () => { this.focusRetryPending = false; tryFocus(); });
+      cx.timer.after(45, () => {
+        tryFocus();
+        cx.timer.after(160, () => { this.focusRetryPending = false; tryFocus(); });
+      });
     });
   }
 
